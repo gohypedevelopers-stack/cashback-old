@@ -11,12 +11,19 @@
     "patch:prisma": "node scripts/patch-prisma-wasm-loader.cjs",
     "studio": "prisma studio",
     "seed:admin": "node scripts/seed-admin.cjs",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "test:ai": "node --test --require ./tests/aiAssistant/_isolateEnv.js \"tests/aiAssistant/*.test.js\"",
+    "seed:ai-demo": "node scripts/ai-assistant-seed-demo.js",
+    "ai:demo": "node scripts/ai-demo-server.js",
+    "test:ai:e2e": "node tests/aiAssistant/e2e/run.js",
+    "test:ai:prisma": "node tests/aiAssistant/e2e/run-prisma.js",
+    "ai:wa-send": "node scripts/ai-whatsapp-send-test.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
     "@aws-sdk/client-s3": "^3.758.0",
     "@prisma/adapter-pg": "^7.2.0",
     "@prisma/client": "^5.16.1",
@@ -41,6 +48,8 @@
     "sqlite3": "^5.1.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "@electric-sql/pglite-socket": "^0.3.1",
     "newman": "^6.2.2",
     "nodemon": "^3.1.11",
     "prisma": "^5.16.1"

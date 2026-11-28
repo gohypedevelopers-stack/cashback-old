@@ -22,6 +22,15 @@ const path = require('path');
 const { startBulkExportWorker } = require('./services/bulkQrExportService');
 const { startRblPayoutWorker } = require('./services/rblPayoutService');
 
+// AI WhatsApp Concierge (docs/ai-whatsapp-assistant/ARCHITECTURE.md). Loaded defensively:
+// if the module fails to load, the rest of the API keeps running without the AI routes.
+let aiAssistant = null;
+try {
+    aiAssistant = require('./aiAssistant');
+} catch (error) {
+    console.error('[AI Assistant] Module failed to load; AI routes are disabled:', error);
+}
+
 const app = express();
 
 const normalizeOrigin = (value) => {
@@ -76,7 +85,7 @@ const corsOptions = {
     credentials: true,
     maxAge: 86400,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-AI-Console-Key'],
     exposedHeaders: ['Content-Disposition']
 };
 
@@ -85,7 +94,14 @@ app.use(helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" } // Allow accessing images from other domains/frontend
 }));
 app.use(cors(corsOptions));
-app.use(express.json());
+app.use(express.json({
+    // Keep the exact bytes of WhatsApp webhook calls so their X-Hub-Signature-256 can be verified.
+    verify: (req, res, buf) => {
+        if (req.originalUrl && req.originalUrl.startsWith('/api/webhooks/whatsapp')) {
+            req.rawBody = Buffer.from(buf);
+        }
+    },
+}));
 app.use(express.urlencoded({ extended: true }));
 
 // Serve Uploads Static Folder
@@ -106,6 +122,9 @@ app.use('/api/icici', iciciRoutes); // ICICI Payment Callback
 app.use('/api/health', healthRoutes); // Health Check Endpoint
 app.use('/api/webhooks/whatsapp', whatsappWebhookRoutes); // WhatsApp Webhook Endpoint
 app.use('/api/webhooks/rbl', rblWebhookRoutes); // RBL UPI payout alerts
+if (aiAssistant) {
+    app.use('/api/ai-assistant', aiAssistant.aiAssistantRouter); // AI WhatsApp Concierge (simulator + advisor console)
+}
 
 
 // Error Handling Middleware
@@ -124,12 +143,38 @@ app.get('/', (req, res) => {
 // Database Connection (Prisma connects lazily, but we can test connection)
 const prisma = require('./config/prismaClient');
 
+const startAiAssistant = () => {
+    if (!aiAssistant || typeof aiAssistant.startAiAssistantWorkers !== 'function') return;
+    try {
+        aiAssistant.startAiAssistantWorkers();
+    } catch (error) {
+        console.error('[AI Assistant] Failed to start workers:', error);
+    }
+};
+
 const startServer = async () => {
     try {
-        await prisma.$connect();
-        console.log('Database Connected Successfully');
+        try {
+            await prisma.$connect();
+            console.log('Database Connected Successfully');
+        } catch (dbError) {
+            // Offline demo mode: AI_STORE=memory + AI_DEMO_ALLOW_NO_DB=true lets the AI assistant
+            // (simulator + console) run on a laptop with no database. Everything else still needs the DB.
+            const offlineDemo =
+                String(process.env.AI_STORE || '').trim().toLowerCase() === 'memory' &&
+                String(process.env.AI_DEMO_ALLOW_NO_DB || '').trim().toLowerCase() === 'true';
+            if (!offlineDemo) throw dbError;
+            console.warn('[AI Assistant] Database unavailable — starting in offline demo mode (AI routes only).', dbError.message);
+            startAiAssistant();
+            const PORT = process.env.PORT || 5000;
+            app.listen(PORT, () => {
+                console.log(`Server running on port ${PORT} (offline AI demo mode)`);
+            });
+            return;
+        }
         startBulkExportWorker();
         startRblPayoutWorker();
+        startAiAssistant();
 
         const PORT = process.env.PORT || 5000;
         app.listen(PORT, () => {

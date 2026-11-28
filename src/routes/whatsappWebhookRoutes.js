@@ -16,7 +16,30 @@ router.get('/', (req, res) => {
   }
 });
 
-// Used to receive real-time message statuses
+// Hands the payload to the AI WhatsApp Concierge after Meta has its 200 OK.
+// The handler verifies the signature, ignores everything unless AI_WHATSAPP_AUTOREPLY=true,
+// and never throws; this wrapper only guards against the module failing to load.
+const forwardToAiAssistant = (req) => {
+  const body = req.body;
+  const meta = {
+    rawBody: req.rawBody,
+    signature: req.get('x-hub-signature-256') || '',
+  };
+  setImmediate(() => {
+    let handleWhatsAppWebhook;
+    try {
+      ({ handleWhatsAppWebhook } = require('../aiAssistant'));
+    } catch (error) {
+      console.error('[WhatsApp Webhook] AI assistant unavailable:', error.message);
+      return;
+    }
+    Promise.resolve()
+      .then(() => handleWhatsAppWebhook(body, meta))
+      .catch((error) => console.error('[WhatsApp Webhook] AI assistant handler failed:', error));
+  });
+};
+
+// Receives real-time message statuses and inbound customer messages
 router.post('/', (req, res) => {
   const value = req.body?.entry?.[0]?.changes?.[0]?.value;
   
@@ -43,6 +66,7 @@ router.post('/', (req, res) => {
   }
   
   res.sendStatus(200);
+  forwardToAiAssistant(req);
 });
 
 module.exports = router;

@@ -687,3 +687,153 @@ enum VoucherType {
 }
 
 
+// ---------------------------------------------------------------------------
+// AI WhatsApp Concierge (docs/ai-whatsapp-assistant/ARCHITECTURE.md §4)
+// Status-like columns are plain strings so new values need no migration.
+// ---------------------------------------------------------------------------
+
+model AiConversation {
+  id                String       @id @default(uuid())
+  tenantKey         String
+  channel           String       // "whatsapp" | "simulator"
+  externalUserId    String       // WhatsApp wa_id (digits) | "sim:<sessionId>"
+  contactName       String?
+  contactPhone      String?
+  userId            String?      // linked Assured Rewards User.id (WhatsApp only)
+  status            String       @default("ai_active") // ai_active | human_takeover | closed
+  assignedAgentName String?
+  language          String?
+  lastMessageAt     DateTime     @default(now())
+  lastInboundAt     DateTime?
+  messageCount      Int          @default(0)
+  unreadCount       Int          @default(0)
+  summary           String?
+  tags              Json?
+  metadata          Json?        // { optedOut, fallbackState, lastSlots, selectedSlotId, ... }
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  Messages          AiMessage[]
+  Lead              AiLead?
+  Bookings          AiBooking[]
+
+  @@unique([tenantKey, channel, externalUserId])
+  @@index([tenantKey, lastMessageAt])
+  @@index([channel, externalUserId, lastMessageAt])
+}
+
+model AiMessage {
+  id                String         @id @default(uuid())
+  conversationId    String
+  direction         String         // inbound | outbound
+  sender            String         // customer | ai | agent | system
+  type              String         @default("text") // text | buttons | list | booking_confirmation | cta_url | notice
+  text              String
+  payload           Json?          // §6.1
+  trace             Json?          // §6.2 (first outbound message of an AI turn only)
+  engine            String?        // claude | fallback | human
+  model             String?
+  latencyMs         Int?
+  inputTokens       Int?
+  outputTokens      Int?
+  externalMessageId String?        @unique   // WhatsApp wamid (inbound dedupe / outbound status)
+  deliveryStatus    String?        // received | pending | sent | delivered | read | failed | simulated
+  createdAt         DateTime       @default(now())
+  Conversation      AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@index([createdAt])
+}
+
+model AiLead {
+  id                     String         @id @default(uuid())
+  tenantKey              String
+  conversationId         String         @unique
+  name                   String?
+  phone                  String?
+  email                  String?
+  city                   String?
+  age                    Int?
+  occupation             String?
+  company                String?        // brand leads (assured-rewards)
+  monthlyIncome          Decimal?       @db.Decimal(14, 2)
+  investmentAmount       Decimal?       @db.Decimal(14, 2)
+  investmentFrequency    String?        // monthly_sip | lumpsum | both
+  investmentHorizonYears Int?
+  goals                  Json?          // string[]
+  riskProfile            String?        // conservative | moderate | aggressive
+  riskScore              Int?
+  interests              Json?          // string[]
+  intentStage            String         @default("new") // new | engaged | qualified | booked | converted | lost
+  score                  Int            @default(0)     // 0..100
+  notes                  String?
+  source                 String?        // whatsapp | simulator
+  lastActivityAt         DateTime       @default(now())
+  createdAt              DateTime       @default(now())
+  updatedAt              DateTime       @updatedAt
+  Conversation           AiConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  Bookings               AiBooking[]
+
+  @@index([tenantKey, intentStage, score])
+  @@index([tenantKey, lastActivityAt])
+}
+
+model AiAdvisor {
+  id           String      @id @default(uuid())
+  tenantKey    String
+  name         String
+  title        String?
+  email        String?
+  phone        String?
+  languages    Json?       // string[]
+  specialties  Json?       // string[]
+  workingHours Json?       // { mon: [["10:00","13:30"],["14:30","19:00"]], ..., sun: [] } (IST)
+  slotMinutes  Int         @default(30)
+  active       Boolean     @default(true)
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+  Bookings     AiBooking[]
+
+  @@index([tenantKey, active])
+}
+
+model AiBooking {
+  id             String          @id @default(uuid())
+  tenantKey      String
+  advisorId      String
+  conversationId String?
+  leadId         String?
+  customerName   String
+  customerPhone  String?
+  topic          String?
+  mode           String          @default("phone") // phone | video | branch
+  startAt        DateTime
+  endAt          DateTime
+  status         String          @default("confirmed") // confirmed | cancelled | completed | no_show
+  meetingLink    String?
+  notes          String?
+  reminderSentAt DateTime?
+  source         String?         // whatsapp | simulator | console
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  Advisor        AiAdvisor       @relation(fields: [advisorId], references: [id])
+  Conversation   AiConversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  Lead           AiLead?         @relation(fields: [leadId], references: [id], onDelete: SetNull)
+
+  @@index([tenantKey, startAt])
+  @@index([advisorId, startAt])
+  @@index([status, startAt])
+}
+
+model AiKnowledgeDoc {
+  id        String   @id @default(uuid())
+  tenantKey String
+  title     String
+  category  String?
+  content   String
+  tags      Json?    // string[]
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([tenantKey, active])
+}
