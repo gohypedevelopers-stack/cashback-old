@@ -8,10 +8,18 @@
  * - slots fetched this turn (and no booking) -> type "list" (<= 10 rows)
  * - successful booking -> a "text" message + a "booking_confirmation" card
  * - wealth tenant: mutual-fund disclaimer when relevant and not shown in the last 24 h
+ * - education tenant: a "never guaranteed" note when the reply claims guaranteed admission/placement/jobs
  * - WhatsApp limits: text <= 4096; interactive body <= 1024 (else text + short interactive)
  */
 
-const { MF_DISCLAIMER, mentionsInvestmentTopic, disclaimerDue, hasConsentLine } = require('./guardrails');
+const {
+  MF_DISCLAIMER,
+  mentionsInvestmentTopic,
+  disclaimerDue,
+  hasConsentLine,
+  EDU_GUARANTEE_NOTE,
+  mentionsGuaranteeClaim,
+} = require('./guardrails');
 const { truncate, formatSlotTitle, shortId } = require('./tools/helpers');
 
 const TEXT_LIMIT = 4096;
@@ -89,8 +97,14 @@ function modeLabel(mode) {
   return 'Phone call';
 }
 
+function bookingTitle(tenant) {
+  if (tenant.vertical === 'wealth') return 'Advisor call booked';
+  if (tenant.vertical === 'education') return 'Counselling session booked';
+  return 'Call booked';
+}
+
 function bookingSummaryText(booking, tenant) {
-  const lines = [`✅ *${tenant.vertical === 'wealth' ? 'Advisor call booked' : 'Call booked'}*`];
+  const lines = [`✅ *${bookingTitle(tenant)}*`];
   lines.push(`*With:* ${booking.advisorName}${booking.advisorTitle ? ` (${booking.advisorTitle})` : ''}`);
   lines.push(`*When:* ${booking.timeLabel}`);
   lines.push(`*Mode:* ${modeLabel(booking.mode)}`);
@@ -169,9 +183,14 @@ function composeReplies(p) {
     }
   }
 
+  if (tenant.vertical === 'education' && mentionsGuaranteeClaim(body) && !body.includes(EDU_GUARANTEE_NOTE)) {
+    body = `${body}\n\n_${EDU_GUARANTEE_NOTE}_`;
+    guardrails.push('guarantee_note_added');
+  }
+
   const drafts = [];
   if (booking) {
-    const intro = body || (tenant.vertical === 'wealth' ? "You're all set! 🎉" : 'Done! 🎉');
+    const intro = body || (tenant.vertical === 'wealth' || tenant.vertical === 'education' ? "You're all set! 🎉" : 'Done! 🎉');
     drafts.push({ type: 'text', text: limitText(intro, TEXT_LIMIT), payload: null });
     drafts.push({ type: 'booking_confirmation', text: bookingSummaryText(booking, tenant), payload: { booking: { ...booking }, footer } });
   } else if (slots.length) {

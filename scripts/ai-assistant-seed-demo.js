@@ -14,7 +14,8 @@
  *
  * Usage:
  *   AI_STORE=memory node scripts/ai-assistant-seed-demo.js
- *   node scripts/ai-assistant-seed-demo.js --yes-write-to-database [--tenant bajaj-capital-demo]
+ *   node scripts/ai-assistant-seed-demo.js --yes-write-to-database [--tenant shahani-group-demo]
+ *   Tenants: assured-rewards (Ria), bajaj-capital-demo (Arth), shahani-group-demo (Disha).
  */
 
 const path = require('node:path');
@@ -37,7 +38,7 @@ const usage = () => {
       '  node scripts/ai-assistant-seed-demo.js --yes-write-to-database    # write to DATABASE_URL',
       '',
       'Options:',
-      '  --tenant <key>             only seed one tenant (assured-rewards | bajaj-capital-demo)',
+      '  --tenant <key>             only seed one tenant (assured-rewards | bajaj-capital-demo | shahani-group-demo)',
       '  --yes-write-to-database    allow writing sample rows to the Prisma (PostgreSQL) store',
     ].join('\n'),
   );

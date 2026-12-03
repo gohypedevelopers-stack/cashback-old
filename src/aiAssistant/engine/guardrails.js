@@ -243,6 +243,38 @@ function hasConsentLine(text) {
   return /\bSTOP\b/.test(String(text || ''));
 }
 
+// ------------------------------------------------------------------ education: guarantee claims
+
+/**
+ * Education tenants must never promise admission, placements, jobs, salaries or scholarships. When a reply
+ * (model output or a quoted article) states one as a fact, this note is appended - the education counterpart
+ * of the mutual fund disclaimer.
+ */
+const EDU_GUARANTEE_NOTE =
+  'Admission, scholarships, placements and salaries are never guaranteed - the admissions team confirms what applies to you.';
+
+const GUARANTEE_CLAIM_RES = [
+  /\b(100\s*%|100\s+percent|hundred\s+percent|sure[\s-]?shot)\s+(jobs?|placements?|admissions?|selection|salary|scholarships?)\b/gi,
+  /\b(guaranteed|assured)\s+(admissions?|placements?|jobs?|salary|salaries|package|scholarships?|seats?|selection|internships?)\b/gi,
+  /\b(admissions?|placements?|jobs?|salary|package|scholarships?|seats?|selection|internships?)\s+(is\s+|are\s+|will\s+be\s+)?(guaranteed|assured)\b/gi,
+  /\b(jobs?|placements?|admissions?|salary)\s+guarantee\b/gi,
+  /\bguarantee[sd]?\s+(you\s+)?(a\s+|an\s+)?(jobs?|placements?|admissions?|seats?|salary|scholarships?)\b/gi,
+];
+const NEGATION_RE = /\b(no|not|never|cannot|can['’]?t|don['’]?t|doesn['’]?t|won['’]?t|isn['’]?t|aren['’]?t|without|nahi|nahin)\b/i;
+
+/** True when the text claims a guaranteed outcome ("100% placement", "guaranteed admission"), ignoring negations. */
+function mentionsGuaranteeClaim(text) {
+  const s = String(text || '');
+  for (const re of GUARANTEE_CLAIM_RES) {
+    for (const m of s.matchAll(re)) {
+      const before = s.slice(0, m.index);
+      const cut = Math.max(...['.', '!', '?', '\n', ',', ';', ':'].map((c) => before.lastIndexOf(c)));
+      if (!NEGATION_RE.test(before.slice(cut + 1))) return true;
+    }
+  }
+  return false;
+}
+
 // ------------------------------------------------------------------ language
 
 const HINGLISH_MARKERS = new Set(
@@ -283,6 +315,8 @@ module.exports = {
   mentionsInvestmentTopic,
   disclaimerDue,
   hasConsentLine,
+  EDU_GUARANTEE_NOTE,
+  mentionsGuaranteeClaim,
   detectLanguage,
   maskPhone,
 };

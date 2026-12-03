@@ -13,6 +13,7 @@ const log = createLogger('tools');
 
 const MODULES = [
   require('./searchKnowledgeBase'),
+  require('./findCourses'),
   require('./getMyRewardsAccount'),
   require('./calculateSip'),
   require('./calculateLumpsum'),

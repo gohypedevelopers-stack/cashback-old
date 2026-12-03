@@ -481,7 +481,7 @@ describe('intentClassifier', () => {
 
 describe('tenants', () => {
   test('getTenant/listTenants and public shape', () => {
-    assert.equal(tenants.listTenants().length, 2);
+    assert.equal(tenants.listTenants().length, 3);
     assert.equal(tenants.getTenant('nope'), null);
     assert.equal(ar.assistantName, 'Ria');
     assert.equal(bajaj.assistantName, 'Arth');

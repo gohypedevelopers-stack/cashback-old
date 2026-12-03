@@ -9,10 +9,10 @@
  * state in conversation.metadata.fallbackState.
  */
 
-const { executeTool } = require('./tools');
-const { extractEntities } = require('./intentClassifier');
+const { executeTool, isToolEnabled } = require('./tools');
+const { extractEntities, EDUCATION_INTENTS, REWARDS_INTENTS, WEALTH_INTENTS } = require('./intentClassifier');
 const { formatINR, formatINRShort, truncateAtSentence, truncate, formatSlotTitle } = require('./tools/helpers');
-const { splitSentences } = require('../knowledge/retriever');
+const { splitSentences, tokenize } = require('../knowledge/retriever');
 const { isUsableName } = require('../services/leadService');
 
 const KB_MIN_SCORE = 4;
@@ -21,6 +21,149 @@ const KB_MIN_SCORE = 4;
 
 function isHi(lang) {
   return lang === 'hi' || lang === 'hinglish';
+}
+
+function isEdu(tenant) {
+  return Boolean(tenant) && tenant.vertical === 'education';
+}
+
+/** Another vertical's intent is answered like "other" (a knowledge-base search or the menu). */
+function intentForTenant(intent, tenant) {
+  if (isEdu(tenant)) return REWARDS_INTENTS.has(intent) || WEALTH_INTENTS.has(intent) ? 'other' : intent;
+  return EDUCATION_INTENTS.has(intent) ? 'other' : intent;
+}
+
+// ------------------------------------------------------------------ education: course search input
+
+// [pattern, find_courses query word, lead interest label]
+const EDU_SUBJECTS = [
+  [/\b(animation|animator|2d|3d|motion\s+graphics)\b|एनिमेशन/i, 'animation', 'Animation'],
+  // Interests students describe instead of naming a course ("I love drawing", "I edit videos").
+  [/\b(drawing|draw|sketch(es|ing)?|illustrat\w*|cartoons?|anime|comics?|painting)\b|ड्राइंग/i, 'animation', 'Animation'],
+  [/\b(video\s+editing|edit(ing)?\s+(videos?|reels?)|videos?(?!\s*(call|calls|meeting|chat|kyc))|reels?|youtube|film\s*making|filmmaking)\b/i, 'video editing', 'Video editing'],
+  [/\b(vfx|visual\s+effects)\b|वीएफएक्स/i, 'vfx', 'VFX'],
+  [/\b(gaming|games?|game\s+(design|development|art))\b|गेमिंग/i, 'gaming', 'Gaming'],
+  [/\b(ai|artificial\s+intelligence|machine\s+learning|deep\s+learning|gen\s*ai|generative\s+ai)\b|आर्टिफिशियल/i, 'ai', 'AI'],
+  [/\b(data\s+science|data\s+analytics|data\s+analysis|analytics)\b|डेटा/i, 'data science', 'Data science'],
+  [/\b(finance|financial|investment\s+banking|banking|stock\s+market|trading|accounting|cfa|frm|acca)\b|फाइनेंस|फ़ाइनेंस/i, 'finance', 'Finance'],
+  [/\b(management|mba|bba|bms|pgdm|business)\b|मैनेजमेंट/i, 'management', 'Management'],
+  [/\b(digital\s+marketing|marketing)\b|मार्केटिंग/i, 'marketing', 'Marketing'],
+  [/\b(graphic\s+design|ui\s*\/?\s*ux|design|designing)\b/i, 'design', 'Design'],
+  [/\b(coding|programming|python|software|web\s+development)\b/i, 'programming', 'Programming'],
+];
+
+const QUALIFICATION_LABELS = {
+  '10th': 'After 10th',
+  '12th': 'After 12th',
+  diploma: 'Diploma holder',
+  graduate: 'Graduate',
+  postgraduate: 'Postgraduate',
+  working_professional: 'Working professional',
+};
+
+const QUAL_TOKENS = [
+  ['postgraduate', /^(post[\s-]?graduat\w*|pg|m\.?com|mcom|m\.?sc|msc|ma|mba|mca|masters?)$/],
+  ['graduate', /^(graduat\w*|grad|degree|college|b\.?com|bcom|b\.?sc|bsc|ba|bba|bms|b\.?tech|btech|be|bca|bachelors?)$/],
+  ['diploma', /^diploma$/],
+  ['12th', /^(12th|12|xii|hsc|class\s*12|plus\s*two|\+2|inter|intermediate)$/],
+  ['10th', /^(10th|10|ssc|sslc|class\s*10|matric)$/],
+];
+
+function qualificationFromToken(token) {
+  const t = String(token || '').toLowerCase().trim();
+  for (const [key, re] of QUAL_TOKENS) if (re.test(t)) return key;
+  return null;
+}
+
+/** Current education level from free text ("after 12th", "B.Com graduate", "working professional"), or null. */
+function detectQualification(text) {
+  const t = String(text || '').toLowerCase();
+  if (/\b(working\s+professional|i('m|\s+am)\s+working|currently\s+working|working\s+in\s+\w+|job\s+kar\s+(raha|rahi)|naukri\s+kar\s+(raha|rahi)|years?\s+of\s+(work\s+)?experience|work\s+experience)\b/.test(t)) {
+    return 'working_professional';
+  }
+  const LEVEL = '(post[\\s-]?graduation|graduation|degree|college|diploma|12th|10th|hsc|ssc|class\\s*1[02]|b\\.?com|bcom|b\\.?sc|bsc|bba|bms|b\\.?tech|btech|bca|ba|m\\.?com|mcom|mba|pg)';
+  const after = new RegExp(`\\b(after|post|completed|finished|done\\s+with)\\s+(my\\s+|the\\s+)?${LEVEL}\\b|\\b${LEVEL}\\s+(ke\\s+baad|pass|passed|done|complete|completed|student|graduate|final\\s+year|mein|me)\\b`).exec(t);
+  if (after) {
+    const q = qualificationFromToken(after[3] || after[4]);
+    if (q) return q;
+  }
+  if (/\b(12th|xii|hsc|class\s*12|plus\s*two)\b/.test(t)) return '12th';
+  if (/\b(10th|ssc|sslc|class\s*10|matric)\b/.test(t)) return '10th';
+  if (/\b(post[\s-]?graduate)\b/.test(t)) return 'postgraduate';
+  if (/\b(graduate|graduated)\b/.test(t)) return 'graduate';
+  return null;
+}
+
+/** find_courses input + lead interests from a free-text message. */
+function courseQueryFrom(text) {
+  const s = String(text || '');
+  // Several patterns can map to the same query word ("drawing" and "animation") - keep each word once.
+  const seen = new Set();
+  const subjects = EDU_SUBJECTS.filter(([re, q]) => re.test(s) && !seen.has(q) && seen.add(q));
+  const institute = /\btscfm\b/i.test(s) && !/\btsit\b/i.test(s) ? 'TSCFM' : /\btsit\b/i.test(s) && !/\btscfm\b/i.test(s) ? 'TSIT' : null;
+  return {
+    query: subjects.length ? subjects.slice(0, 3).map(([, q]) => q).join(' ') : null,
+    firstQuery: subjects.length ? subjects[0][1] : null,
+    qualification: detectQualification(s),
+    institute,
+    interests: subjects.slice(0, 3).map(([, , label]) => label),
+  };
+}
+
+// Course-area buttons on the "Explore courses" menu (WhatsApp button ids must be unique per message).
+const COURSE_AREAS = {
+  fb_course_mgmt: { query: null, firstQuery: null, qualification: null, institute: 'TSCFM', interests: ['Management & finance'] },
+  fb_course_ai: { query: 'ai', firstQuery: 'ai', qualification: null, institute: 'TSIT', interests: ['AI'] },
+  fb_course_anim: { query: 'animation', firstQuery: 'animation', qualification: null, institute: 'TSIT', interests: ['Animation & VFX'] },
+};
+
+// A question about one aspect of courses ("how long is the course?") is answered from the knowledge base,
+// not with the "which area interests you?" menu.
+const COURSE_ASPECT_RE = /\b(how\s+long|duration|online|offline|weekend|evening|mode|syllabus|curriculum|subjects?|timings?|batch(es)?|classes)\b/i;
+
+// A knowledge-base article must actually be about the topic before it is shown as the answer.
+const EDU_TOPIC_RE = {
+  course_info: /course|programme|program|diploma|degree|certificat/i,
+  eligibility: /eligib|qualif|criteria|10th|12th|graduat|percentage|admission/i,
+  fees: /\bfees?\b|tuition|instal|\bemi\b|payment|cost/i,
+  admission_process: /admission|apply|application|document|enrol|selection|entrance/i,
+  campus_info: /campus|centre|center|address|location|hostel|located/i,
+  placements: /placement|recruit|internship|career|\bjobs?\b|employ/i,
+  scholarships: /scholarship|loan|waiver|financial\s+(aid|assistance)|concession|discount/i,
+  career_guidance: /career|course|stream|job|future|skill/i,
+  complaint: /refund|cancell?ation|polic(y|ies)/i,
+};
+
+// Words that say "a course question" without naming what it is about (ignored when matching article titles).
+const GENERIC_KB_WORDS = new Set(tokenize('course courses programme programmes program programs career careers guidance option options detail details information info'));
+
+// "What is the refund policy?" is a question for the knowledge base; "I want my money back" is for a person.
+const EDU_POLICY_QUESTION_RE = /\b(polic(y|ies)|rules?|terms)\b/i;
+const EDU_DEMAND_RE = /\b(want|need|give|return|chahiye|wapas|de\s+do|complain\w*|fraud|cheat\w*|scam|angry|worst|unhappy|not\s+happy)\b/i;
+
+function courseBlock(c) {
+  let block;
+  if (c.display && String(c.display).trim()) block = String(c.display).trim();
+  else {
+    const lines = [`*${c.name}*${c.institute ? ` (${c.institute})` : ''}`];
+    if (c.duration) lines.push(`• Duration: ${c.duration}`);
+    if (c.mode) lines.push(`• Mode: ${c.mode}`);
+    if (c.eligibility) lines.push(`• Eligibility: ${c.eligibility}`);
+    if (c.fees) lines.push(`• Fees: ${c.fees}`);
+    block = lines.join('\n');
+  }
+  // The catalogue's caveats (e.g. the website contradicting itself) are part of the facts.
+  if (c.caveat && String(c.caveat).trim()) block += `\n_Note: ${truncateAtSentence(String(c.caveat).trim(), 200)}_`;
+  return block;
+}
+
+/** The sentences of a course caveat that are about fees ('' when none). */
+function feeCaveat(c) {
+  if (!c.caveat) return '';
+  return splitSentences(String(c.caveat))
+    .filter((s) => /\bfees?\b/i.test(s))
+    .join(' ')
+    .trim();
 }
 
 function L(lang, en, hi) {
@@ -53,6 +196,14 @@ function welcomeLine(tenant, lang) {
       `Namaste! Main *${tenant.assistantName}* hoon, ek AI financial-planning assistant — Assured Rewards dwara ${tenant.name} ke liye taiyaar kiya gaya concept demo 🙏`
     );
   }
+  if (isEdu(tenant)) {
+    // A concept demo - never presented as the group's own official assistant.
+    return L(
+      lang,
+      `Hi! I'm *${tenant.assistantName}*, an AI admissions counsellor — a concept demo prepared for ${tenant.name} by Assured Rewards 🎓`,
+      `Namaste! Main *${tenant.assistantName}* hoon, ek AI admissions counsellor — Assured Rewards dwara ${tenant.name} ke liye taiyaar kiya gaya concept demo 🎓`
+    );
+  }
   return L(
     lang,
     `Hi! I'm *${tenant.assistantName}*, the ${tenant.name} assistant 👋`,
@@ -67,6 +218,14 @@ function welcomeMessage(tenant, lang) {
       `${welcomeLine(tenant, lang)}\n` +
       'SIP, tax saving, insurance ya retirement ke baare mein poochiye. Main quick calculations kar sakta hoon, ' +
       'aapka risk profile check kar sakta hoon aur jab aap ready hon, advisor ke saath free call book kar sakta hoon.'
+    );
+  }
+  if (isEdu(tenant)) {
+    return (
+      `${welcomeLine(tenant, lang)}\n` +
+      'TSCFM (management & finance) ya TSIT (AI, animation, VFX & gaming) ke courses ke baare mein poochiye - eligibility, ' +
+      'fees, campus aur careers. Main sahi course shortlist karne mein madad kar sakti hoon aur jab aap ready hon, free ' +
+      'counselling session book kar sakti hoon.'
     );
   }
   return (
@@ -84,6 +243,13 @@ function mainMenuButtons(tenant) {
       intentBtn('book_call', 'Talk to an advisor'),
     ];
   }
+  if (isEdu(tenant)) {
+    return [
+      intentBtn('course_info', 'Explore courses'),
+      intentBtn('fees', 'Fees & eligibility'),
+      intentBtn('book_call', 'Book counselling'),
+    ];
+  }
   return [
     intentBtn('cashback_status', "Where's my cashback?"),
     intentBtn('how_it_works', 'How it works'),
@@ -99,6 +265,13 @@ function scopeLine(tenant, lang) {
       'Main SIP aur mutual funds, tax saving, insurance, retirement aur goal planning, quick calculations - aur advisor ke saath free call book karne mein madad kar sakta hoon.'
     );
   }
+  if (isEdu(tenant)) {
+    return L(
+      lang,
+      'I can help you explore courses at TSCFM and TSIT, check eligibility, fees and the admission process, think through career options - and book a free counselling session.',
+      'Main TSCFM aur TSIT ke courses explore karne, eligibility, fees aur admission process samajhne, career options sochne - aur free counselling session book karne mein madad kar sakti hoon.'
+    );
+  }
   return L(
     lang,
     'I can help with cashback, your wallet and UPI payouts, QR-scan issues, gift cards - and QR cashback campaigns for brands.',
@@ -106,7 +279,19 @@ function scopeLine(tenant, lang) {
   );
 }
 
+const EDU_TOPICS = {
+  course_info: 'Course options',
+  eligibility: 'Eligibility check',
+  fees: 'Fees & payment options',
+  admission_process: 'Admission process',
+  campus_info: 'Campus & batches',
+  placements: 'Placements & careers',
+  scholarships: 'Scholarships & loans',
+  career_guidance: 'Career guidance',
+};
+
 function defaultTopicFor(intent, tenant) {
+  if (isEdu(tenant)) return EDU_TOPICS[intent] || (tenant.booking && tenant.booking.defaultTopic) || 'Admissions counselling';
   const map = {
     retirement: 'Retirement planning',
     sip_info: 'SIP & mutual funds',
@@ -156,7 +341,7 @@ function formatKbAnswer(hit, maxChars = 520) {
 
 class FallbackTurn {
   constructor(p) {
-    this.p = p;
+    this.p = { ...p, intent: intentForTenant(p.intent, p.tenant) };
     this.tenant = p.tenant;
     this.ctx = p.ctx;
     this.lang = p.language || 'en';
@@ -204,6 +389,10 @@ class FallbackTurn {
 
     if (id.startsWith('slot_')) return this.bookSlot(id);
     if (id.startsWith('fb_day_')) return this.showSlots(id.slice('fb_day_'.length), (this.state && this.state.topic) || null);
+    if (COURSE_AREAS[id] && isEdu(this.tenant)) {
+      if (this.state && this.state.flow) this.setState(null);
+      return this.educationAnswer('course_info', COURSE_AREAS[id]);
+    }
     if (id.startsWith('fb_risk_')) return this.riskAnswer(id);
     if (id === 'fb_stepup') return this.sipStepUp();
     if (id === 'fb_ret_expense') {
@@ -240,6 +429,25 @@ class FallbackTurn {
     return result;
   }
 
+  offTopicLine() {
+    const t = this.tenant;
+    if (t.vertical === 'wealth') {
+      return L(
+        this.lang,
+        `I'm ${t.assistantName}, an AI financial-planning assistant (a concept demo for ${t.name}), so I can't help with that.`,
+        `Main ${t.assistantName} hoon, ek AI financial-planning assistant (${t.name} ke liye concept demo) - is mein madad nahi kar sakta.`
+      );
+    }
+    if (isEdu(t)) {
+      return L(
+        this.lang,
+        `I'm ${t.assistantName}, an AI admissions counsellor (a concept demo for ${t.name}), so I can't help with that.`,
+        `Main ${t.assistantName} hoon, ek AI admissions counsellor (${t.name} ke liye concept demo) - is mein madad nahi kar sakti.`
+      );
+    }
+    return L(this.lang, `I'm ${t.assistantName}, ${possessive(t.name)} assistant, so I can't help with that.`, `Main ${t.assistantName} hoon, ${t.name} ki assistant - is mein madad nahi kar sakti.`);
+  }
+
   async route(intent) {
     const t = this.tenant;
     const wealth = t.vertical === 'wealth';
@@ -251,19 +459,17 @@ class FallbackTurn {
       case 'thanks':
         return this.reply(L(this.lang, "You're welcome! 😊 Anything else I can help with?", 'Aapka swagat hai! 😊 Aur kuch madad chahiye?'), mainMenuButtons(t), 'thanks');
       case 'off_topic':
-        return this.reply(
-          `${
-            wealth
-              ? L(
-                  this.lang,
-                  `I'm ${t.assistantName}, an AI financial-planning assistant (a concept demo for ${t.name}), so I can't help with that.`,
-                  `Main ${t.assistantName} hoon, ek AI financial-planning assistant (${t.name} ke liye concept demo) - is mein madad nahi kar sakta.`
-                )
-              : L(this.lang, `I'm ${t.assistantName}, ${possessive(t.name)} assistant, so I can't help with that.`, `Main ${t.assistantName} hoon, ${t.name} ki assistant - is mein madad nahi kar sakti.`)
-          } ${scopeLine(t, this.lang)}`,
-          mainMenuButtons(t),
-          'off_topic'
-        );
+        return this.reply(`${this.offTopicLine()} ${scopeLine(t, this.lang)}`, mainMenuButtons(t), 'off_topic');
+      // education vertical (other verticals never see these - see intentForTenant)
+      case 'course_info':
+      case 'eligibility':
+      case 'fees':
+      case 'admission_process':
+      case 'campus_info':
+      case 'placements':
+      case 'scholarships':
+      case 'career_guidance':
+        return this.educationAnswer(intent);
       case 'identity':
         return this.identity();
       case 'book_call':
@@ -307,6 +513,20 @@ class FallbackTurn {
             `Main *${t.assistantName}* hoon, ek AI assistant — Assured Rewards dwara ${t.name} ke liye taiyaar kiya gaya concept demo, ${t.shortName} ki official service nahi. Main financial products samjha sakta hoon aur quick calculations kar sakta hoon; firm se judi baaton ki pushti ${t.shortName} ke advisor karenge. Free call book karein?`
           ),
           [intentBtn('book_call', 'Talk to an advisor'), intentBtn('sip_info', 'How does SIP work?'), intentBtn('goal_planning', 'Plan a goal')],
+          'identity'
+        ),
+        noDisclaimer: true,
+      };
+    }
+    if (isEdu(t)) {
+      return {
+        ...this.reply(
+          L(
+            this.lang,
+            `I'm *${t.assistantName}*, an AI assistant — a concept demo prepared for ${t.name} by Assured Rewards, not ${possessive(t.shortName)} official admissions service. I can help you explore courses, eligibility and fees; the ${t.shortName} admissions team confirms anything official. Want me to book a free counselling session?`,
+            `Main *${t.assistantName}* hoon, ek AI assistant — Assured Rewards dwara ${t.name} ke liye taiyaar kiya gaya concept demo, ${t.shortName} ki official admissions service nahi. Main courses, eligibility aur fees samjhane mein madad kar sakti hoon; official baaton ki pushti ${t.shortName} ki admissions team karegi. Free counselling session book karein?`
+          ),
+          [intentBtn('book_call', 'Book counselling'), intentBtn('course_info', 'Explore courses'), intentBtn('fees', 'Fees & eligibility')],
           'identity'
         ),
         noDisclaimer: true,
@@ -455,12 +675,23 @@ class FallbackTurn {
       payout_status: 'upi payout withdrawal time',
       account_balance: 'wallet balance',
       complaint: 'support help issue',
+      course_info: 'courses programmes',
+      eligibility: 'eligibility criteria admission',
+      fees: 'fees fee structure payment',
+      admission_process: 'admission process apply documents',
+      campus_info: 'campus centre location',
+      placements: 'placements careers recruiters',
+      scholarships: 'scholarship education loan',
+      career_guidance: 'career guidance choosing course',
     };
     const words = this.text.split(/\s+/).filter(Boolean).length;
     // Only very short texts (button titles like "Scan help") need topic hints; longer questions search as
-    // written. Devanagari always gets the hint because the knowledge base is written in English.
+    // written. Devanagari always gets the hint because the knowledge base is written in English. Education
+    // questions get it too (they are often Hinglish, and the answer must be about the classified topic) -
+    // except longer course questions, whose own words are more specific than "courses programmes".
     const devanagari = /[ऀ-ॿ]/.test(this.text);
-    return (words <= 3 || devanagari) && hints[intent] ? `${this.text} ${hints[intent]}` : this.text;
+    const eduHint = isEdu(this.tenant) && intent !== 'course_info';
+    return (words <= 3 || devanagari || eduHint) && hints[intent] ? `${this.text} ${hints[intent]}` : this.text;
   }
 
   followUp(intent) {
@@ -475,6 +706,24 @@ class FallbackTurn {
         savings_schemes: [L(lang, 'Want to compare this with a SIP for your goal?', 'Kya aap ise apne goal ke liye SIP se compare karna chahenge?'), [intentBtn('sip_calculation', 'Calculate my SIP'), intentBtn('goal_planning', 'Plan a goal'), book]],
       };
       return map[intent] || [L(lang, 'Anything else you would like to know?', 'Aur kuch jaanna chahenge?'), [intentBtn('sip_calculation', 'Calculate my SIP'), intentBtn('goal_planning', 'Plan a goal'), book]];
+    }
+    if (isEdu(this.tenant)) {
+      const book = intentBtn('book_call', 'Book counselling');
+      const courses = intentBtn('course_info', 'Explore courses');
+      const fees = intentBtn('fees', 'Fees & eligibility');
+      const apply = intentBtn('admission_process', 'How to apply');
+      const map = {
+        course_info: [L(lang, 'Want help picking the right course? A counsellor can guide you on a free counselling session.', 'Sahi course chunne mein madad chahiye? Counsellor free counselling session mein guide kar sakte hain.'), [book, fees, apply]],
+        eligibility: [L(lang, 'The admissions team confirms eligibility for your case - want me to book a free counselling session?', 'Aapke case ke liye eligibility admissions team confirm karti hai - free counselling session book karun?'), [book, courses, apply]],
+        fees: [L(lang, 'The admissions team confirms the current fee structure (and any payment options) in a free counselling session - want me to book one?', 'Admissions team free counselling session mein current fee structure (aur payment options, agar hon) confirm karti hai - book karun?'), [book, intentBtn('scholarships', 'Scholarships & loans'), courses]],
+        admission_process: [L(lang, 'A counsellor can walk you through the next steps - want me to book a free counselling session?', 'Counsellor aapko aage ke steps samjha sakte hain - free counselling session book karun?'), [book, fees, courses]],
+        campus_info: [L(lang, 'Want to know which course runs where? A counsellor can help on a free counselling session.', 'Kaunsa course kahan chalta hai, yeh counsellor free counselling session mein bata sakte hain.'), [book, courses, fees]],
+        placements: [L(lang, 'Want the details for a specific course? A counsellor can go through them with you on a free counselling session.', 'Kisi specific course ki details chahiye? Counsellor free counselling session mein bata sakte hain.'), [book, courses, intentBtn('career_guidance', 'Career guidance')]],
+        scholarships: [L(lang, 'The admissions team confirms what applies to you - want me to book a free counselling session?', 'Aap par kya apply hota hai, yeh admissions team confirm karti hai - free counselling session book karun?'), [book, fees, courses]],
+        complaint: [L(lang, 'The admissions team confirms the policy that applies to your course - want me to connect you with them?', 'Aapke course par kaunsi policy apply hoti hai, yeh admissions team confirm karti hai - unse connect karun?'), [intentBtn('human_agent', 'Talk to the team'), book, courses]],
+        career_guidance: [L(lang, 'Tell me what you enjoy or your current stream, and I can suggest courses - or a counsellor can help on a free session.', 'Mujhe apni pasand ya current stream bataiye, main courses suggest kar sakti hoon - ya counsellor free session mein madad kar sakte hain.'), [courses, book, fees]],
+      };
+      return map[intent] || [L(lang, 'Anything else you would like to know?', 'Aur kuch jaanna chahenge?'), [courses, fees, book]];
     }
     const team = intentBtn('human_agent', 'Talk to the team');
     const map = {
@@ -498,10 +747,40 @@ class FallbackTurn {
     return hits[0];
   }
 
+  /**
+   * Education: only an article that is actually about the topic answers it (no fee answer from a campus page).
+   * Among the strong matches, the article whose title names what the question names wins ("AI courses" -> the
+   * AI courses article, not the full course list; "is it online?" -> the study-mode article); ties keep the
+   * retriever's order.
+   */
+  pickEducationHit(hits, topicRe) {
+    const words = new Set(tokenize(this.text).filter((w) => !GENERIC_KB_WORDS.has(w)));
+    if (/\bhow\s+long\b|kitne\s+(saal|mahine)|kitna\s+time/i.test(this.text)) words.add('duration');
+    const meta = this.ctx.turnState.kbMeta || {};
+    const onTopic = hits.filter((h) => topicRe.test(`${h.title}\n${h.content}`));
+    if (!onTopic.length) return null;
+    const topScore = (meta[onTopic[0].id] || {}).score || 0;
+    let best = onTopic[0];
+    let bestRank = -1;
+    for (const h of onTopic) {
+      const score = (meta[h.id] || {}).score || 0;
+      if (h !== onTopic[0] && score < topScore * 0.6) continue;
+      const overlap = [...new Set(tokenize(h.title))].filter((w) => words.has(w)).length;
+      const rank = overlap * 2 + (topicRe.test(h.title) ? 2 : 0);
+      if (rank > bestRank) {
+        best = h;
+        bestRank = rank;
+      }
+    }
+    return best;
+  }
+
   async kbAnswer(intent) {
-    const out = await this.tool('search_knowledge_base', { query: this.kbQueryFor(intent), max_results: 3 });
+    const edu = isEdu(this.tenant);
+    const out = await this.tool('search_knowledge_base', { query: this.kbQueryFor(intent), max_results: edu ? 5 : 3 });
     const hits = (out && out.hits) || [];
-    const best = this.pickForAudience(hits, intent);
+    const topicRe = edu ? EDU_TOPIC_RE[intent] : null;
+    const best = topicRe ? this.pickEducationHit(hits, topicRe) : this.pickForAudience(hits, intent);
     const meta = best ? (this.ctx.turnState.kbMeta || {})[best.id] || {} : {};
     // Free-form questions need a confident match; classified intents already steer the query.
     const confident = (meta.score || 0) >= KB_MIN_SCORE && (meta.coverage || 0) >= 0.6;
@@ -523,6 +802,24 @@ class FallbackTurn {
         noDisclaimer: true,
       };
     }
+    if (edu) {
+      // Never guess: point to the people who have the current, official details.
+      if (intent === 'career_guidance') {
+        return this.reply(
+          L(
+            this.lang,
+            "Happy to help you think it through! Tell me what you enjoy (numbers, design, technology, business...) and your current stream, and I'll suggest courses - or a counsellor can guide you in a free counselling session.",
+            'Zaroor, saath mein sochte hain! Mujhe bataiye aapko kya pasand hai (numbers, design, technology, business...) aur aapki current stream kya hai - main courses suggest kar sakti hoon, ya counsellor free counselling session mein guide kar sakte hain.'
+          ),
+          [intentBtn('course_info', 'Explore courses'), intentBtn('book_call', 'Book counselling'), intentBtn('fees', 'Fees & eligibility')],
+          intent
+        );
+      }
+      const text = intent === 'fees'
+        ? L(this.lang, "I don't have the published fees for that right now. The admissions team shares the current fee structure in a free counselling session - want me to book one?", 'Abhi mere paas iski published fees nahi hai. Admissions team free counselling session mein current fee structure share karti hai - book karun?')
+        : L(this.lang, "I don't have that detail handy right now. The admissions team can answer it in a free counselling session - want me to book one?", 'Abhi mere paas yeh detail nahi hai. Admissions team free counselling session mein bata sakti hai - book karun?');
+      return this.reply(text, [intentBtn('book_call', 'Book counselling'), intentBtn('course_info', 'Explore courses'), intentBtn('human_agent', 'Talk to the team')], intent);
+    }
     const offer = this.tenant.vertical === 'wealth'
       ? L(this.lang, "I don't have that detail handy right now. An advisor can answer it on a free call - want me to book one?", 'Abhi mere paas yeh detail nahi hai. Advisor free call par bata sakte hain - book karun?')
       : L(this.lang, "I don't have that detail handy right now. Want me to connect you with the team?", 'Abhi mere paas yeh detail nahi hai. Team se connect karun?');
@@ -530,6 +827,108 @@ class FallbackTurn {
       ? [intentBtn('book_call', 'Talk to an advisor'), intentBtn('sip_info', 'How does SIP work?'), intentBtn('goal_planning', 'Plan a goal')]
       : [intentBtn('human_agent', 'Talk to the team'), intentBtn('how_it_works', 'How it works'), intentBtn('account_balance', 'Check my wallet')];
     return this.reply(offer, buttons, intent);
+  }
+
+  // ---------------------------------------------------------------- education
+
+  /**
+   * Course questions go to the find_courses catalogue first when the message names a field, a
+   * qualification or an institute; everything else (and any catalogue miss) to the knowledge base.
+   * Facts only ever come from those two tools.
+   */
+  async educationAnswer(intent, preset) {
+    const q = preset || courseQueryFrom(this.text);
+    await this.noteEducationLead(intent, q);
+    const hasFilter = Boolean(q.query || q.qualification || q.institute);
+    if (['course_info', 'eligibility', 'career_guidance', 'fees'].includes(intent) && hasFilter) {
+      const courses = await this.findCourses(q);
+      if (courses) return intent === 'fees' ? this.courseFees(courses) : this.courseList(courses, intent);
+    }
+    if (intent === 'course_info' && !hasFilter && !COURSE_ASPECT_RE.test(this.text)) return this.courseMenu();
+    return this.kbAnswer(intent);
+  }
+
+  /** Up to 3 catalogue matches, or null when find_courses is unavailable, fails or finds nothing. */
+  async findCourses(q) {
+    if (!isToolEnabled(this.tenant, 'find_courses')) return null;
+    const run = async (query) => {
+      const input = { limit: 3 };
+      if (query) input.query = query;
+      if (q.qualification) input.qualification = q.qualification;
+      if (q.institute) input.institute = q.institute;
+      const out = await this.tool('find_courses', input);
+      const list = out && out.ok !== false && Array.isArray(out.courses) ? out.courses : [];
+      return list.filter((c) => c && typeof c === 'object' && (c.display || c.name));
+    };
+    let courses = await run(q.query);
+    // Several fields together ("AI & animation") can be too narrow - retry with the first one.
+    if (!courses.length && q.firstQuery && q.firstQuery !== q.query) courses = await run(q.firstQuery);
+    return courses.length ? courses.slice(0, 3) : null;
+  }
+
+  detailsNote() {
+    return L(
+      this.lang,
+      this.tenant.disclaimer || 'Course details, fees and dates can change; the admissions team confirms the latest before you apply.',
+      'Course details, fees aur dates badal sakti hain; apply karne se pehle admissions team latest confirm karti hai.'
+    );
+  }
+
+  courseList(courses, intent) {
+    const lang = this.lang;
+    const one = courses.length === 1;
+    const intro = L(lang, one ? 'Here is a course that could fit:' : 'Here are a few courses that could fit:', one ? 'Yeh course aapke liye sahi ho sakta hai:' : 'Yeh kuch courses aapke liye sahi ho sakte hain:');
+    const ask =
+      {
+        eligibility: L(lang, 'The admissions team confirms eligibility for your case - want me to book a free counselling session?', 'Aapke case ke liye eligibility admissions team confirm karti hai - free counselling session book karun?'),
+        career_guidance: L(lang, 'A counsellor can help you match these to your interests and goals in a free counselling session - want me to book one?', 'Counsellor free counselling session mein inhe aapki pasand aur goals se match karne mein madad kar sakte hain - book karun?'),
+      }[intent] ||
+      L(lang, 'Want a counsellor to help you pick the right one? I can book a free counselling session.', 'Sahi course chunne mein counsellor madad kar sakte hain - free counselling session book karun?');
+    const text = [intro, '', courses.map(courseBlock).join('\n\n'), '', `_${this.detailsNote()}_`, '', ask].join('\n');
+    return this.reply(text, [intentBtn('book_call', 'Book counselling'), intentBtn('fees', 'Fees & eligibility'), intentBtn('admission_process', 'How to apply')], intent);
+  }
+
+  /** Fees exactly as the catalogue publishes them - a missing fee is never estimated. */
+  courseFees(courses) {
+    const lang = this.lang;
+    const lines = courses.map((c) => {
+      const fee = c.fees ? String(c.fees) : L(lang, 'not published - the admissions team shares it', 'published nahi hai - admissions team batati hai');
+      const note = c.fees ? feeCaveat(c) : '';
+      return `• *${c.name || 'Course'}*${c.institute ? ` (${c.institute})` : ''}: ${fee}${note ? ` _(${truncateAtSentence(note, 200)})_` : ''}`;
+    });
+    const text = [
+      L(lang, 'Here is what I have on fees for matching courses:', 'Matching courses ki fees ke baare mein yeh jaankari hai:'),
+      ...lines,
+      '',
+      `_${this.detailsNote()}_`,
+      '',
+      L(lang, 'The admissions team can take you through the current fee structure and any payment options or scholarships in a free counselling session - want me to book one?', 'Admissions team free counselling session mein current fee structure aur payment options ya scholarships (agar hon) samjha sakti hai - book karun?'),
+    ].join('\n');
+    return this.reply(text, [intentBtn('book_call', 'Book counselling'), intentBtn('scholarships', 'Scholarships & loans'), intentBtn('admission_process', 'How to apply')], 'fees');
+  }
+
+  courseMenu() {
+    return this.reply(
+      L(
+        this.lang,
+        'Happy to help you find the right course 🎓 Which area interests you? You can also tell me your current qualification (e.g. "12th Commerce" or "B.Com graduate").',
+        'Sahi course dhoondhne mein zaroor madad karungi 🎓 Aapko kis field mein interest hai? Apni current qualification bhi bata sakte hain (jaise "12th Commerce" ya "B.Com graduate").'
+      ),
+      [btn('fb_course_mgmt', 'Management & finance'), btn('fb_course_ai', 'AI courses'), btn('fb_course_anim', 'Animation & VFX')],
+      'course_info'
+    );
+  }
+
+  /** Silently saves the field of interest / education level the student mentioned (best effort). */
+  async noteEducationLead(intent, q) {
+    const lead = this.ctx.lead || this.p.lead || {};
+    const input = {};
+    if (q.interests && q.interests.length) input.interests = q.interests;
+    if (q.qualification && !lead.occupation) input.occupation = QUALIFICATION_LABELS[q.qualification];
+    const signal = { admission_process: 'ready_to_invest', fees: 'comparing', scholarships: 'comparing' }[intent];
+    if (signal) input.intent_signal = signal;
+    else if (Object.keys(input).length) input.intent_signal = 'exploring';
+    if (Object.keys(input).length) await this.saveLead(input);
   }
 
   // ---------------------------------------------------------------- rewards account
@@ -578,7 +977,9 @@ class FallbackTurn {
 
   async complaint() {
     const wealth = this.tenant.vertical === 'wealth';
-    if (wealth) return this.humanAgent('Customer complaint: ' + truncate(this.text, 120), 'high');
+    // Only the rewards tenant files support tickets; the others hand an unhappy customer to a person.
+    if (isEdu(this.tenant) && EDU_POLICY_QUESTION_RE.test(this.text) && !EDU_DEMAND_RE.test(this.text)) return this.kbAnswer('complaint');
+    if (wealth || isEdu(this.tenant)) return this.humanAgent('Customer complaint: ' + truncate(this.text, 120), 'high');
     const words = this.text.split(/\s+/).filter(Boolean).length;
     if (words >= 6) return this.fileTicket(this.text);
     this.setState({ flow: 'ticket', step: 'details' });
@@ -637,16 +1038,30 @@ class FallbackTurn {
 
   // ---------------------------------------------------------------- booking
 
+  /** Booking topic; education adds the fields the student is interested in ("Animation - Course options"). */
+  topicFor(intent) {
+    const base = defaultTopicFor(intent, this.tenant);
+    if (!isEdu(this.tenant)) return base;
+    const lead = this.ctx.lead || this.p.lead || {};
+    const interests = (Array.isArray(lead.interests) ? lead.interests : []).filter((x) => typeof x === 'string' && x.trim()).slice(0, 2);
+    return interests.length ? truncate(`${interests.join(' & ')} - ${base}`, 100) : base;
+  }
+
   async startBooking(intent) {
-    const topic = defaultTopicFor(this.meta.lastIntent || intent, this.tenant);
+    const topic = this.topicFor(this.meta.lastIntent || intent);
     await this.saveLead({ intent_signal: 'wants_call' });
     const day = this.dayFromText(this.text);
     if (day) return this.showSlots(day, topic);
     this.setState({ flow: 'booking', step: 'day', topic });
     const team = this.tenant.booking.teamName;
-    const text = this.tenant.vertical === 'wealth'
-      ? L(this.lang, 'Happy to set up a free call with an advisor 📞 When suits you?', 'Zaroor! Main advisor ke saath free call set kar deta hoon 📞 Aapko kab suit karega?')
-      : L(this.lang, `Happy to set up a demo call with our ${team} team 📞 When suits you?`, `Zaroor! Main ${team} team ke saath demo call set kar deti hoon 📞 Aapko kab suit karega?`);
+    let text;
+    if (this.tenant.vertical === 'wealth') {
+      text = L(this.lang, 'Happy to set up a free call with an advisor 📞 When suits you?', 'Zaroor! Main advisor ke saath free call set kar deta hoon 📞 Aapko kab suit karega?');
+    } else if (isEdu(this.tenant)) {
+      text = L(this.lang, `Happy to set up a free counselling session with our ${team} 📞 When suits you?`, `Zaroor! Main ${team} ke saath free counselling session set kar deti hoon 📞 Aapko kab suit karega?`);
+    } else {
+      text = L(this.lang, `Happy to set up a demo call with our ${team} team 📞 When suits you?`, `Zaroor! Main ${team} team ke saath demo call set kar deti hoon 📞 Aapko kab suit karega?`);
+    }
     return this.reply(text, [btn('fb_day_today', 'Today'), btn('fb_day_tomorrow', 'Tomorrow'), btn('fb_day_week', 'This week')], 'book_call');
   }
 
@@ -654,7 +1069,7 @@ class FallbackTurn {
     const preferred = day === 'week' ? 'this_week' : day;
     const out = await this.tool('get_available_slots', { preferred_day: preferred, period: 'any' });
     const slots = (out && out.slots) || [];
-    this.setState({ flow: 'booking', step: 'slot', topic: topic || defaultTopicFor(this.meta.lastIntent, this.tenant) });
+    this.setState({ flow: 'booking', step: 'slot', topic: topic || this.topicFor(this.meta.lastIntent) });
     if (!slots.length) {
       return this.reply(
         L(this.lang, "Sorry, I couldn't find an open slot right now. Want me to ask the team to call you back?", 'Maaf kijiye, abhi koi slot khali nahi mila. Kya main team se callback karwa doon?'),
@@ -671,7 +1086,7 @@ class FallbackTurn {
   }
 
   async bookSlot(slotId) {
-    const topic = (this.state && this.state.topic) || defaultTopicFor(this.meta.lastIntent, this.tenant);
+    const topic = (this.state && this.state.topic) || this.topicFor(this.meta.lastIntent);
     this.ctx.allowGenericName = true;
     const name = this.customerName();
     const out = await this.tool('book_advisor_call', { slot_id: slotId, customer_name: name, topic });
@@ -680,9 +1095,17 @@ class FallbackTurn {
       this.setState(null);
       const b = out.booking;
       const who = name !== 'Customer' ? `, ${name.split(' ')[0]}` : '';
-      const text = this.tenant.vertical === 'wealth'
-        ? L(this.lang, `You're all set${who}! 🎉 ${b.advisorName} will call you on ${b.timeLabel}.`, `Ho gaya${who}! 🎉 ${b.advisorName} aapko ${b.timeLabel} par call karenge.`)
-        : L(this.lang, `You're all set${who}! 🎉 Your demo with our ${this.tenant.booking.teamName} team is booked for ${b.timeLabel}.`, `Ho gaya${who}! 🎉 ${this.tenant.booking.teamName} team ke saath aapka demo ${b.timeLabel} ke liye book ho gaya hai.`);
+      const team = this.tenant.booking.teamName;
+      let text;
+      if (this.tenant.vertical === 'wealth') {
+        text = L(this.lang, `You're all set${who}! 🎉 ${b.advisorName} will call you on ${b.timeLabel}.`, `Ho gaya${who}! 🎉 ${b.advisorName} aapko ${b.timeLabel} par call karenge.`);
+      } else if (isEdu(this.tenant)) {
+        text = b.mode === 'video'
+          ? L(this.lang, `You're all set${who}! 🎉 Your free counselling session with ${b.advisorName} (${team}) is booked for ${b.timeLabel}.`, `Ho gaya${who}! 🎉 ${b.advisorName} (${team}) ke saath aapka free counselling session ${b.timeLabel} ke liye book ho gaya hai.`)
+          : L(this.lang, `You're all set${who}! 🎉 ${b.advisorName} from our ${team} will call you on ${b.timeLabel} for your free counselling session.`, `Ho gaya${who}! 🎉 ${b.advisorName} (${team}) aapko ${b.timeLabel} par free counselling session ke liye call karenge.`);
+      } else {
+        text = L(this.lang, `You're all set${who}! 🎉 Your demo with our ${team} team is booked for ${b.timeLabel}.`, `Ho gaya${who}! 🎉 ${team} team ke saath aapka demo ${b.timeLabel} ke liye book ho gaya hai.`);
+      }
       return this.reply(text, [], 'slot_selection');
     }
     if (out && Array.isArray(out.alternativeSlots) && out.alternativeSlots.length) {
@@ -704,7 +1127,7 @@ class FallbackTurn {
     if (!upcoming) {
       return this.reply(
         L(this.lang, "You don't have any upcoming calls with us. Want to book one?", 'Aapki koi upcoming call nahi hai. Ek book karein?'),
-        [intentBtn('book_call', this.tenant.vertical === 'wealth' ? 'Book advisor call' : 'Book a demo call'), intentBtn('greeting', 'Main menu')],
+        [intentBtn('book_call', this.tenant.vertical === 'wealth' ? 'Book advisor call' : isEdu(this.tenant) ? 'Book counselling' : 'Book a demo call'), intentBtn('greeting', 'Main menu')],
         'cancel_booking'
       );
     }

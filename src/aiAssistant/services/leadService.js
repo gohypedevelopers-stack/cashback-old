@@ -9,7 +9,8 @@
  *   onBookingCreated({ conversationId, leadId?, booking }) -> Lead
  *
  * Score 0-100: +4 per known field (name, city, age, occupation/company, goals, amount,
- * horizon, risk) up to 32; amount quality (+15 high / +8 otherwise); intent signal
+ * horizon, risk; education: name, city, age, occupation = current education, goals, interests)
+ * up to 32; amount quality (+15 high / +8 otherwise; education: a budget is always +8); intent signal
  * (exploring +5, comparing +10, ready_to_invest +25, wants_call +25, not_interested -20);
  * engagement (>=6 messages +8, >=12 +12); booking +25. Stage: <15 new, <45 engaged,
  * else qualified; a confirmed booking -> booked. booked/converted/lost are never
@@ -238,6 +239,8 @@ function isHighValueAmount(lead, vertical) {
   const amount = num(lead.investmentAmount);
   if (!amount) return false;
   if (vertical === 'rewards') return amount >= 100000;
+  // A course budget is not an investment ticket size - the wealth thresholds don't apply.
+  if (vertical === 'education') return false;
   const freq = lead.investmentFrequency;
   if (freq === 'lumpsum') return amount >= 500000;
   if (freq === 'monthly_sip' || freq === 'both') return amount >= 10000;
@@ -251,16 +254,21 @@ function computeScore(lead = {}, { messageCount = 0, hasBooking = false, intentS
   const l = lead || {};
   const vertical = getTenantVertical(l.tenantKey);
   const goals = asArray(l.goals);
-  const known = [
-    l.name,
-    l.city,
-    l.age,
-    l.occupation || l.company,
-    goals.length ? goals : null,
-    num(l.investmentAmount),
-    l.investmentHorizonYears != null ? String(l.investmentHorizonYears) : null,
-    l.riskProfile,
-  ].filter((v) => v != null && v !== '' && !(Array.isArray(v) && !v.length)).length;
+  const interests = asArray(l.interests);
+  const fields =
+    vertical === 'education'
+      ? [l.name, l.city, l.age, l.occupation || l.company, goals.length ? goals : null, interests.length ? interests : null]
+      : [
+          l.name,
+          l.city,
+          l.age,
+          l.occupation || l.company,
+          goals.length ? goals : null,
+          num(l.investmentAmount),
+          l.investmentHorizonYears != null ? String(l.investmentHorizonYears) : null,
+          l.riskProfile,
+        ];
+  const known = fields.filter((v) => v != null && v !== '' && !(Array.isArray(v) && !v.length)).length;
   let score = Math.min(32, known * 4);
   if (num(l.investmentAmount)) score += isHighValueAmount(l, vertical) ? 15 : 8;
   if (intentSignal && Object.prototype.hasOwnProperty.call(INTENT_POINTS, intentSignal)) score += INTENT_POINTS[intentSignal];
@@ -286,6 +294,11 @@ function resolveStage(current, computed, hasBooking) {
 
 function missingFieldsFor(lead, vertical) {
   const l = lead || {};
+  if (vertical === 'education') {
+    // occupation = current education level or job ("12th Commerce (2026)", "B.Com graduate").
+    const checks = [['name', l.name], ['city', l.city], ['occupation', l.occupation], ['interests', asArray(l.interests).length], ['goals', asArray(l.goals).length]];
+    return checks.filter(([, v]) => v == null || v === '' || v === 0).map(([k]) => k);
+  }
   const checks =
     vertical === 'rewards'
       ? [['name', l.name], ['company', l.company], ['city', l.city], ['interests', asArray(l.interests).length || asArray(l.goals).length]]

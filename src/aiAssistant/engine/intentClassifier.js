@@ -29,6 +29,14 @@ const INTENT_LABELS = {
   risk_profile: 'Risk profile',
   savings_schemes: 'Savings schemes',
   market_query: 'Markets & fund choice',
+  course_info: 'Courses & programmes',
+  eligibility: 'Eligibility',
+  fees: 'Fees & payment',
+  admission_process: 'Admission process',
+  campus_info: 'Campuses & centres',
+  placements: 'Placements & jobs',
+  scholarships: 'Scholarships & loans',
+  career_guidance: 'Career guidance',
   book_call: 'Book a call',
   slot_selection: 'Slot selection',
   cancel_booking: 'Cancel booking',
@@ -64,6 +72,22 @@ const WEALTH_INTENTS = new Set([
   'savings_schemes',
   'market_query',
 ]);
+const EDUCATION_INTENTS = new Set([
+  'course_info',
+  'eligibility',
+  'fees',
+  'admission_process',
+  'campus_info',
+  'placements',
+  'scholarships',
+  'career_guidance',
+]);
+
+// Course subjects the education tenant teaches - shared by the course_info / career_guidance rules.
+const EDU_SUBJECT =
+  '(animation|vfx|visual\\s+effects|gaming|games?\\s+(design|development|art)|ai|artificial\\s+intelligence|machine\\s+learning|' +
+  'data\\s+(science|analytics)|analytics|finance|financial\\s+markets?|investment\\s+banking|banking|accounting|management|' +
+  'business\\s+management|digital\\s+marketing|marketing|3d|motion\\s+graphics|graphic\\s+design|ui\\s*\\/?\\s*ux|mba|bba|bms|pgdm)';
 
 // [regex, weight]
 const RULES = {
@@ -200,6 +224,86 @@ const RULES = {
   ],
 };
 
+// Education vertical ONLY (tenant.vertical === 'education'). Other tenants never evaluate these rules, so
+// their classification is exactly what it was before the education vertical existed. Extra rules for shared
+// intents are added to that intent's score; the education intents come after every shared intent (ties go
+// to the first intent scored).
+const EDUCATION_RULES = {
+  book_call: [
+    // free counselling sessions with the admissions team
+    [/\b(book|schedule|fix|arrange|set\s+up|get)\s+(a\s+|an\s+|my\s+)?(free\s+)?counsel+ing(\s+(session|call|slot|appointment))?\b/i, 7],
+    [/\b(talk|speak|consult|connect)\s+(me\s+)?(to|with)\s+(an?\s+|the\s+|your\s+|some\s+)?(admissions?\s+)?(counsell?ors?|counsel+ing\s+team|admissions?\s+(team|desk|office))\b/i, 7],
+    [/\b(counsell?ors?|counsel+ing)\s+(call|session|se\s+baat|se\s+milna|chahiye|book|karwa\w*)\b|\bfree\s+counsel+ing\b/i, 6],
+  ],
+  cancel_booking: [
+    [/\b(cancel|reschedule|postpone|change)\s+(my\s+|the\s+)?(counsel+ing\s+)?session\b/i, 9],
+  ],
+  identity: [
+    // Shahani Group / its institutes - but not "is this TSIT course online?" (a course question).
+    [/\b(are\s+(you|u)|r\s+u|is\s+this|am\s+i\s+(talking|chatting|speaking)\s+(to|with))\s+(really\s+|actually\s+|truly\s+)?(from\s+)?(the\s+)?(official\s+)?(shahani\s+group|shahani(?!\s+group)|tscfm|tsit)(?!('s)?\s+(course|courses|programmes?|programs?|campus|campuses|fees?|admissions?|diplomas?|degrees?|centres?|centers?|branch|placements?|students?|faculty))\b/i, 8],
+    [/\b(shahani(\s+group)?|tscfm|tsit)\s+(ka|ki|ke)\s+(official|asli)\b|\b(official|asli)\s+(shahani(\s+group)?|tscfm|tsit)\b|\b(aap|tum)\s+(sach\s+mein\s+|asli\s+mein\s+|really\s+)?(shahani(\s+group)?|tscfm|tsit)\s+(se|ki|ka|ke)\s+(ho|hain|hai|official)\b/i, 7],
+  ],
+  course_info: [
+    [/\b(courses?|programmes?|programs?|diplomas?|degrees?|certificates?|certifications?|speciali[sz]ations?|curriculum|syllabus)\b/i, 5],
+    [/\b(which|what|kaunsa|konsa|kaun\s+sa|kon\s+sa|best|right|suitable|good)\s+(course|courses|programmes?|programs?|diploma|degree)\b/i, 4],
+    [new RegExp(`\\b${EDU_SUBJECT}\\b`, 'i'), 3],
+    [/\b(do\s+you\s+(offer|teach|run)|what\s+do\s+you\s+(offer|teach)|courses?\s+(after|for|in|on|available)|options?\s+after|what\s+can\s+i\s+(study|learn|do)\s+after|what\s+are\s+(the|my|his|her|our)\s+options)\b/i, 3],
+    [/\b(online|offline|classroom|weekend|evening|part[\s-]?time|full[\s-]?time|hybrid)\s+(classes|class|batch|batches|course|courses|mode|option|options)\b|\bmode\s+of\s+(study|learning|classes)\b/i, 4],
+    [/\b(tscfm|tsit)\b/i, 2],
+    [/\b(learn|study|studies|padhna|padhai|seekhna|sikhna)\b/i, 2],
+  ],
+  eligibility: [
+    [/\b(eligible|eligibility|qualify|criteria|pre-?requisites?)\b/i, 6],
+    [/\b(after|post)\s+(10th|12th|class\s+1[02]|ssc|hsc|graduation|my\s+graduation|grad|b\.?com|bcom|b\.?sc|bsc|bba|bms|ba|diploma)\b|\b(10th|12th|graduation|b\.?com|bcom|diploma)\s+ke\s+baad\b/i, 4],
+    [/\b(minimum\s+)?(percentage|percent|marks)\s+(required|needed|chahiye|kitne|kitna)\b|\bhow\s+(much|many)\s+(percentage|marks|percent)\b|\b(kitne|kitna)\s+(percent|percentage|marks)\b/i, 6],
+    [/\b(can|could|may)\s+i\s+(join|apply|enrol+|enroll|get\s+admission|take\s+admission|do\s+(this|the|a|an)\s+(course|programme|program|diploma)|study)\b/i, 6],
+    [/\b(age\s+(limit|criteria|bar)|max(imum)?\s+age|too\s+old)\b/i, 6],
+    [/\b(join|admission|apply)\s+(kar|le)\s+(sakta|sakti|sakte)\b|\beligible\s+(hoon|hu|hun|hai|hain)\b|\bkya\s+(main|mai|me|mein)\b.*\b(join|admission|eligible)\b/i, 5],
+    [/\b(commerce|science|arts|humanities|pcm|pcb)\s+(student|stream|background|se)\b|\b(from|in|with)\s+(a\s+)?(commerce|science|arts|humanities)\s+(stream|background)\b/i, 3],
+    [/\b(requirements?|required\s+qualification)\b/i, 3],
+  ],
+  fees: [
+    [/\b(fees?(?!\s+waivers?)|fee\s+structure|tuition|kitni\s+fees?)\b/i, 7],
+    [/\b(course|programme|program|diploma|degree)\s+(cost|price|charges)\b|\bcost\s+of\s+(the\s+|this\s+|a\s+|an\s+)?(course|programme|program|diploma|degree|studying)\b/i, 7],
+    [/\b(emi|instal+ments?|pay\s+in\s+(parts|instal+ments)|part\s+payment|payment\s+(plan|options?))\b/i, 3],
+    [/\b(kitna\s+(lagega|kharcha)|kitne\s+(paise|rupaye)\s+(lagenge|lagte)|kharcha\s+kitna)\b/i, 5],
+  ],
+  admission_process: [
+    [/\b(admissions?|enrol+(ment)?|enroll(ment)?|dakhila)\b/i, 5],
+    [/\bhow\s+(to|do\s+i|can\s+i|should\s+i|do\s+we|can\s+we)\s+(apply|join|enrol+|enroll|get\s+admission|take\s+admission|get\s+in|register\s+for)\b/i, 8],
+    [/\b(admission|application)\s+(process|procedure|steps?|forms?|kaise|dates?|deadlines?|status|criteria)\b|\b(documents?\s+(are\s+|is\s+)?(required|needed|list|chahiye)|(required|which|what)\s+documents?|entrance\s+(test|exam)|aptitude\s+test|selection\s+process|next\s+(batch|intake)|batch\s+(starts?|dates?|timings?))\b|\blast\s+date\s+(to|for)\s+(apply|applying|admission|application|registration|enrol)/i, 7],
+    [/\bseats?\s+(available|left|availability|hai|hain|bachi|khali)\b|\bavailability\s+of\s+seats\b/i, 6],
+    [/\b(i\s+want\s+to|i'd\s+like\s+to|i\s+wish\s+to|ready\s+to|want\s+to|planning\s+to)\s+(join|enrol+|enroll|apply|take\s+admission|get\s+admission)\b/i, 7],
+    [/\b(apply|applying)\s+(for|to|online|now|kaise|karna|karu|karun)\b|\b(admission\s+(lena|chahiye|milega|kab)|join\s+karna|apply\s+kaise|form\s+kaise|form\s+kab)\b/i, 5],
+  ],
+  campus_info: [
+    [/\b(campus|campuses|hostels?|accommodation)\b/i, 6],
+    [/\b(where\s+(is|are)|kahan\s+(hai|hain|par|pe))\b.*\b(campus|college|institute|centre|center|branch|tscfm|tsit|classes)\b|\b(campus|college|institute|centre|center|branch|tscfm|tsit|classes)\b.*\b(kahan|where)\b/i, 7],
+    [/\b(centres?|centers?|branch(es)?|locations?|address|located|nearest|near\s+me)\b/i, 3],
+  ],
+  placements: [
+    [/\b(placements?|recruiters?|recruitment|hiring\s+partners?|internships?)\b/i, 7],
+    [/\b(job|jobs|naukri)\s+(after|guarantee|guaranteed|assistance|support|opportunit(y|ies)|prospects|milegi|milega|mil\s+jayegi|lagegi)\b|\b(get|getting)\s+(a\s+)?job\s+after\b/i, 6],
+    [/\b(average|highest|starting|expected)\s+(salary|package|ctc)\b|\b(salary|package)\s+(after|kitna|kitni|milega|milegi)\b|\blpa\b/i, 6],
+    [/\b(companies\s+(visit|hire|recruit|come)|which\s+companies|top\s+companies)\b/i, 5],
+    [/\b(placement|job|naukri)\s+(milega|milegi|hai|hota|hoti|milta|milti)\b/i, 4],
+  ],
+  scholarships: [
+    [/\b(scholarships?|fee\s+waivers?|freeships?|bursary|financial\s+(aid|assistance|help)|stipend)\b/i, 7],
+    [/\bfee\s+waivers?\b/i, 3],
+    [/\b(education(al)?\s+loans?|student\s+loans?|study\s+loans?|loans?\s+for\s+(the\s+)?(fees?|course|courses|education|studies|studying))\b/i, 7],
+    [/\b(discounts?|concessions?|early[\s-]?bird)\b/i, 3],
+  ],
+  career_guidance: [
+    [/\bcareers?\s+(guidance|counsell?ing|advice|options?|paths?|choices?|planning|scope|prospects|opportunit(y|ies)|change|switch|growth|kaise|in)\b/i, 6],
+    [/\b(which|what|best|right|good)\s+(career|careers|field|stream|line|profession)\b|\bwhat\s+should\s+i\s+(study|pursue|choose|do\s+after)\b/i, 6],
+    [/\b(confused|unsure|not\s+sure|don'?t\s+know|no\s+idea)\b.*\b(career|course|stream|field|what\s+to\s+(do|study|choose|pursue))\b/i, 6],
+    [new RegExp(`\\b(scope|future|demand)\\s+(of|in|for)\\s+(the\\s+|a\\s+)?${EDU_SUBJECT}\\b`, 'i'), 6],
+    [/\b(kya\s+(padhu|padhun|padhna\s+chahiye)|kaunsa\s+field|konsa\s+field|kaun\s+sa\s+field|career\s+banana|(10th|12th|graduation)\s+ke\s+baad\s+kya)\b/i, 5],
+    [/\bcareers?\b/i, 2],
+  ],
+};
+
 const GREETING_RE =
   /^\s*(hi+|hello+|hey+|hii+|helo|hlo|namaste|namaskar|namaskaar|pranam|salaam|good\s+(morning|afternoon|evening|day)|hola|yo|sup|start|menu|help)\b/i;
 // JS \b is ASCII-only, so Devanagari keywords are matched without word boundaries.
@@ -221,14 +325,34 @@ const DEVANAGARI_RULES = [
   ['identity', /(आप|तुम)\s*कौन|क्या\s*(आप|तुम)\s*(बॉट|इंसान|असली)/, 7],
 ];
 
-function scoreRules(text) {
+// Education vertical ONLY - see EDUCATION_RULES.
+const EDUCATION_DEVANAGARI_RULES = [
+  ['course_info', /कोर्स|पाठ्यक्रम|डिप्लोमा|डिग्री/, 5],
+  ['fees', /फ़ीस|फीस|शुल्क/, 7],
+  ['admission_process', /एडमिशन|दाखिला|प्रवेश|आवेदन/, 6],
+  ['eligibility', /योग्यता|पात्रता|एलिजिबिलिटी/, 6],
+  ['placements', /प्लेसमेंट|सैलरी\s*पैकेज/, 7],
+  ['scholarships', /स्कॉलरशिप|छात्रवृत्ति|एजुकेशन\s*लोन|शिक्षा\s*ऋण/, 7],
+  ['career_guidance', /करियर|कैरियर/, 5],
+  ['campus_info', /कैंपस|कैम्पस|हॉस्टल/, 6],
+];
+
+// Intent order (= tie order) and rule lists for the education vertical: every shared intent first, with its
+// education-only rules appended, then the education intents.
+const EDUCATION_RULE_LIST = [...new Set([...Object.keys(RULES), ...Object.keys(EDUCATION_RULES)])].map((intent) => [
+  intent,
+  [...(RULES[intent] || []), ...(EDUCATION_RULES[intent] || [])],
+]);
+const EDUCATION_DEVANAGARI_LIST = [...DEVANAGARI_RULES, ...EDUCATION_DEVANAGARI_RULES];
+
+function scoreRules(text, education = false) {
   const scores = {};
-  for (const [intent, rules] of Object.entries(RULES)) {
+  for (const [intent, rules] of education ? EDUCATION_RULE_LIST : Object.entries(RULES)) {
     let s = 0;
     for (const [re, w] of rules) if (re.test(text)) s += w;
     if (s > 0) scores[intent] = s;
   }
-  for (const [intent, re, w] of DEVANAGARI_RULES) {
+  for (const [intent, re, w] of education ? EDUCATION_DEVANAGARI_LIST : DEVANAGARI_RULES) {
     if (re.test(text)) scores[intent] = (scores[intent] || 0) + w;
   }
   return scores;
@@ -255,11 +379,14 @@ function isGreetingOnly(text, tenant) {
  * @returns {string} intent key
  */
 function classifyIntent(text, tenant, opts = {}) {
+  // Everything education-specific is gated on this flag: for every other tenant (and no tenant) this
+  // function behaves exactly as it did before the education vertical was added.
+  const education = Boolean(tenant && tenant.vertical === 'education');
   const interactive = opts.interactive || null;
   if (interactive && typeof interactive.id === 'string') {
     if (interactive.id.startsWith('slot_')) return 'slot_selection';
     const m = /^fb_intent_([a-z_]+)$/.exec(interactive.id);
-    if (m && INTENT_LABELS[m[1]]) return m[1];
+    if (m && INTENT_LABELS[m[1]] && (education || !EDUCATION_INTENTS.has(m[1]))) return m[1];
   }
   const raw = String(text || '').trim();
   if (!raw) return 'other';
@@ -267,7 +394,7 @@ function classifyIntent(text, tenant, opts = {}) {
   if (opt) return opt;
   if (isGreetingOnly(raw, tenant)) return 'greeting';
 
-  const scores = scoreRules(raw);
+  const scores = scoreRules(raw, education);
   const entities = extractEntities(raw);
   const hasAmount = entities.amounts.length > 0;
 
@@ -286,12 +413,29 @@ function classifyIntent(text, tenant, opts = {}) {
   if (scores.human_agent && scores.book_call && /\b(advisor|adviser|expert|planner)\b/i.test(raw)) scores.human_agent -= 6;
 
   const vertical = tenant ? tenant.vertical : null;
+  if (education) {
+    // "Talk to a counsellor" is a counselling session, like "talk to an advisor".
+    if (scores.human_agent && scores.book_call && /\bcounsel+(or|ors|ing)\b/i.test(raw)) scores.human_agent -= 6;
+    // "How much does it cost?" / "kitna lagega" are fee questions here.
+    if (scores.pricing) scores.fees = (scores.fees || 0) + scores.pricing;
+    // ...but "I want a refund of my fees" is a complaint (or a refund-policy question), not a fee question.
+    if (scores.complaint && /\brefund\b|paise\s+wapas|money\s+back/i.test(raw)) scores.complaint = Math.max(scores.complaint + 4, (scores.fees || 0) + 1);
+    // The fees / eligibility / ... *of a course* is a question about that aspect, not about courses in general.
+    if (scores.course_info) {
+      for (const k of ['fees', 'eligibility', 'admission_process', 'campus_info', 'placements', 'scholarships']) if (scores[k]) scores[k] += 3;
+    }
+    // Python, coding or data courses are course questions, not off-topic coding requests.
+    if (scores.off_topic && (scores.course_info || scores.career_guidance) && !/\b(write|compose|draft|debug|solve|homework|essay)\b/i.test(raw)) {
+      scores.off_topic = Math.max(0, scores.off_topic - 5);
+    }
+  }
   let best = 'other';
   let bestScore = 0;
   for (const [intent, s0] of Object.entries(scores)) {
     let s = s0;
     if (vertical === 'wealth' && REWARDS_INTENTS.has(intent)) s *= 0.6;
     if (vertical === 'rewards' && WEALTH_INTENTS.has(intent)) s *= 0.6;
+    if (education && (REWARDS_INTENTS.has(intent) || WEALTH_INTENTS.has(intent))) s *= 0.6;
     if (s > bestScore) {
       best = intent;
       bestScore = s;
@@ -391,6 +535,7 @@ module.exports = {
   INTENT_LABELS,
   REWARDS_INTENTS,
   WEALTH_INTENTS,
+  EDUCATION_INTENTS,
   extractEntities,
   parseAmount,
   isGreetingOnly,

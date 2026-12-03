@@ -7,8 +7,9 @@
 const { getAiConfig } = require('../config');
 const assuredRewards = require('./assuredRewards');
 const bajajCapitalDemo = require('./bajajCapitalDemo');
+const shahaniGroupDemo = require('./shahaniGroupDemo');
 
-const TENANTS = [assuredRewards, bajajCapitalDemo];
+const TENANTS = [assuredRewards, bajajCapitalDemo, shahaniGroupDemo];
 const FALLBACK_TENANT_KEY = 'assured-rewards';
 const GREETING_START = /^(hi+|hello+|hey+|hii+|helo|namaste|namaskar|hola|yo|good\s+(morning|afternoon|evening))\b/i;
 

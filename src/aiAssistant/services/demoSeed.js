@@ -8,7 +8,8 @@
  * - Every seeded conversation carries metadata.sample = true (the console can badge it; WhatsApp
  *   sends to sample conversations are always suppressed).
  * - People are fictional ("Ananya R."); WhatsApp numbers use the +91 00000 xxxxx range, which is
- *   not an assignable Indian mobile range, so nothing can ever reach a real person.
+ *   not an assignable Indian mobile range, so nothing can ever reach a real person. The digit after
+ *   the prefix identifies the tenant (SAMPLE_PHONE_TENANT_DIGIT), so tenants never share a number.
  * - Idempotent: a conversation that already has messages is skipped.
  * - Uses ONLY the store it is given (never getStore()), so it is safe to call while the store
  *   singleton is still initialising.
@@ -31,6 +32,9 @@ const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 const MODEL = 'claude-opus-5-5';
 const SAMPLE_PHONE_PREFIX = '9100000'; // +91 00000 xxxxx: never assigned to a real subscriber
+// Digit that follows SAMPLE_PHONE_PREFIX in a tenant's sample numbers (unknown tenants: 9).
+const SAMPLE_PHONE_TENANT_DIGIT = { 'assured-rewards': '1', 'bajaj-capital-demo': '2', 'shahani-group-demo': '3' };
+const UNKNOWN_TENANT_PHONE_DIGIT = '9';
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
 const TOOL_LABELS = {
@@ -47,6 +51,7 @@ const TOOL_LABELS = {
   cancel_advisor_call: 'Call cancellation',
   escalate_to_human: 'Human handoff',
   create_support_ticket: 'Support ticket',
+  find_courses: 'Course finder',
 };
 
 const MF_DISCLAIMER = '_Mutual fund investments are subject to market risks, read all scheme related documents carefully._';
@@ -914,9 +919,424 @@ const rewardsConversations = () => [
   },
 ];
 
+// Shahani Group concept demo (education vertical). Course facts come from the official websites
+// (tscfm.org, thadomalshahaniit.com, shahanigroup.com) as read on 3 Dec 2026; see
+// docs/ai-whatsapp-assistant/SHAHANI_GROUP_BRIEF.md. Most fees are unpublished and some pages
+// disagree, so the replies say so and defer to the admissions team. Nothing promises admission,
+// a placement or a salary. Advisors: 0 Neha Kulkarni, 1 Arjun Mehta, 2 Farah Shaikh (fictional).
+const educationConversations = () => [
+  {
+    key: 'sg-01',
+    name: 'Riya S.',
+    channel: 'whatsapp',
+    start: { day: -1, at: '16:20' },
+    summary: '18, 12th Commerce, keen on animation & VFX. Shortlisted 3 TSIT courses; video counselling booked with Arjun.',
+    tags: ['animation', 'after-12th', 'high-intent'],
+    lead: {
+      stage: 'booked',
+      score: 84,
+      fields: {
+        age: 18, city: 'Mumbai', occupation: '12th Commerce (2026)',
+        interests: ['B.Sc. 3D Animation & VFX', 'Professional Course in 3D Animation & VFX'],
+        goals: ['Animation / VFX studio career'],
+        notes: 'Student · prefers the Mulund campus · wants to start with the next batch · fee to be shared on the call (sample)',
+      },
+    },
+    booking: { day: 1, at: '11:00', advisor: 1, mode: 'video', status: 'confirmed', topic: 'Animation & VFX - after 12th' },
+    turns: [
+      { c: "Hi, I'm 18 and just finished 12th commerce. I love drawing and editing reels on my phone. Can I do animation or VFX?" },
+      {
+        ai: "Yes, you can! 🎨 TSIT's animation and VFX courses take students from any stream, commerce included, and the degree needs no prior design or software experience. Three options after 12th:\n\n• *Bachelor's Degree in 3D Animation and VFX*: 36 months, full-time, ends with a demo reel and portfolio\n• *Professional Course in 3D Animation and VFX*: 16 months (485 hours), showreel + 3 final projects\n• *Advanced Course in 3D Animation*: 10 months (305 hours), 3D only\n\nAre you after a full degree or a shorter career course?",
+        intent: 'course_info',
+        tools: [
+          ['find_courses', { query: 'animation VFX', qualification: '12th' }, '3 TSIT courses: B.Sc. 3D Animation & VFX, Professional 3D Animation & VFX, Advanced 3D Animation'],
+          ['update_lead_profile', { age: 18, occupation: '12th Commerce (2026)', interests: ['Animation', 'VFX'] }, 'lead updated (score 41, engaged)'],
+        ],
+        kb: ['animation after 12th', 'animation course duration', 'vfx'],
+        buttons: ['Full degree', 'Shorter course', 'Fees & eligibility'],
+      },
+      { tap: 'buttons', title: 'Full degree' },
+      {
+        ai: "Good pick for a long-term career 👍 Over 6 semesters the *B.Sc. in 3D Animation & VFX* moves from graphics and photography to web design and 2D animation, then 3D modelling and animation, video and sound editing, and a final-year project with your showreel and portfolio. You work with 25+ tools, including Maya, Nuke and Blender.\n\nIt's listed at all 5 TSIT campuses (Malad, Bandra, Ulhasnagar, Prabhadevi, Mulund) with the same syllabus. Fees aren't published: they vary by campus and intake, with EMI options. Which campus is closest to you?",
+        intent: 'course_info',
+        tools: [['search_knowledge_base', { query: 'BSc 3D animation VFX curriculum campuses fees' }, '3 articles: B.Sc. 3D Animation & VFX, TSIT campuses, fees & EMI']],
+        kb: ['bsc 3d animation', 'tsit campus'],
+      },
+      { c: "Mulund is closest. I'm Riya. Can someone tell me the fees?" },
+      {
+        ai: 'Sure, Riya! A counsellor from our *Admissions Desk* can share the exact fee, the EMI options and the next batch at Mulund on a free counselling session. Pick a time that suits you 👇',
+        intent: 'book_call',
+        tools: [
+          ['update_lead_profile', { name: 'Riya', city: 'Mumbai', notes: 'Student; prefers the Mulund campus', intent_signal: 'wants_call' }, 'lead updated (score 66, qualified)'],
+          ['get_available_slots', {}, '8 slots over 3 days'],
+        ],
+        slotList: true,
+      },
+      { tap: 'list' },
+      {
+        ai: "You're booked, Riya! ✅ *Arjun Mehta*, our Creative Tech Counsellor, will meet you on a video call. Keep a few of your drawings or edits handy: he can show you how they could grow into a portfolio.",
+        intent: 'slot_selection',
+        tools: [['book_advisor_call', { customer_name: 'Riya', topic: 'Animation & VFX - after 12th', mode: 'video' }, 'booked']],
+        bookingCard: true,
+      },
+    ],
+  },
+  {
+    key: 'sg-02',
+    name: 'Sunita P.',
+    channel: 'whatsapp',
+    start: { day: -2, at: '20:15' },
+    summary: 'Parent; son in final-year B.Com. Asked MBA fee and scholarships: shared the published figures, admissions team to confirm.',
+    tags: ['mba', 'parent', 'fees'],
+    lead: {
+      stage: 'qualified',
+      score: 62,
+      fields: {
+        occupation: 'B.Com final year (son)', interests: ['MBA'], goals: ['Management career'],
+        notes: 'Parent (mother) enquiring for her son · asked about fees, scholarships and the entrance exam · will discuss at home (sample)',
+      },
+    },
+    turns: [
+      { c: 'Namaste. My son is in his final year of B.Com. What is the MBA fee at TSCFM? Is there any scholarship?' },
+      {
+        ai: "Namaste 🙏 Here's what TSCFM has published:\n\n• *Fee:* its MBA ad pages show *₹8,50,000* in 3 instalments, with a loan facility at 0% EMI. The main course page gives no figure and doesn't say what's included, so please treat it as indicative.\n• *Scholarships:* *up to ₹1 lakh* is advertised for the MBA programmes, for early applicants and \"community heroes\". The criteria aren't published.\n\nThe admissions team confirms the current fee and any scholarship before he applies.",
+        intent: 'fees',
+        tools: [
+          ['search_knowledge_base', { query: 'TSCFM MBA fee scholarship' }, '3 articles: MBA programme, MBA fees & EMI, scholarships'],
+          ['update_lead_profile', { occupation: 'B.Com final year (son)', interests: ['MBA'], notes: 'Parent enquiring for her son' }, 'lead updated (score 38, engaged)'],
+        ],
+        kb: ['mba', 'fee', 'scholarship'],
+        buttons: ['Admission process', 'Specialisations', 'Book counselling'],
+      },
+      { tap: 'buttons', title: 'Admission process' },
+      {
+        ai: "There's *no entrance exam* for the MBA, as published. The steps:\n1. A telephonic counselling session\n2. A personal interview at the TSCFM campus for shortlisted candidates\n3. An \"Invitation to Apply\" from the Admissions Team for those who clear it\n\nEligibility is a graduate degree with at least 50% marks. As your son is in his final year, the admissions team will confirm whether he can apply before his results. Shall I book a free counselling call for you both?",
+        intent: 'admission_process',
+        tools: [['search_knowledge_base', { query: 'MBA admission process entrance exam eligibility' }, '2 articles: MBA admission steps, MBA eligibility']],
+        kb: ['mba admission process', 'mba eligibility', 'entrance exam'],
+        buttons: ['Yes, book a call', 'Not now'],
+      },
+      { c: 'Not now. I will discuss with him and come back. Thank you' },
+      { ai: "Of course 🙏 Whenever you're both ready, just reply *counselling* and I'll set up a free call. All the best to your son for his final year!", intent: 'thanks' },
+    ],
+  },
+  {
+    key: 'sg-03',
+    name: 'Aditya K.',
+    channel: 'simulator',
+    start: { day: -1, at: '11:40' },
+    summary: "B.Com graduate (24) comparing TSCFM's PG in Banking & Finance vs Banking & Insurance. Call booked with Neha.",
+    tags: ['banking', 'pg-programme', 'high-intent'],
+    lead: {
+      stage: 'booked',
+      score: 80,
+      fields: {
+        age: 24, city: 'Navi Mumbai', occupation: 'B.Com graduate',
+        interests: ['PG in Banking and Finance', 'PG in Banking and Insurance'], goals: ['Banking career'],
+        notes: 'Graduated last year · how the published PG age limit (28) applies: admissions team to confirm · placement assistance explained, not a guarantee (sample)',
+      },
+    },
+    booking: { day: 2, at: '12:00', advisor: 0, mode: 'phone', status: 'confirmed', topic: 'PG banking programmes - B.Com graduate' },
+    turns: [
+      { c: 'I finished B.Com last year. For a bank job, which is better: PG in Banking & Finance or PG in Banking & Insurance?' },
+      {
+        ai: 'Both are 1-year TSCFM programmes for commerce graduates, with NISM VA certification preparation and placement assistance. The difference is the focus:\n\n• *PG in Banking and Finance*: corporate finance, financial markets, wealth management fundamentals, international banking\n• *PG in Banking and Insurance*: the insurance industry and insurance operations, alongside banking, international banking and corporate finance\n\nAs published, eligibility is *graduation in Commerce* with an *age limit of 28 years*. May I ask your age?',
+        intent: 'course_info',
+        tools: [
+          ['find_courses', { query: 'banking', qualification: 'graduate', institute: 'TSCFM' }, '4 TSCFM courses: PG Banking & Finance, PG Banking & Insurance, PG Business Finance, Certification in Banking & Finance'],
+          ['update_lead_profile', { occupation: 'B.Com graduate', interests: ['PG in Banking and Finance', 'PG in Banking and Insurance'] }, 'lead updated (score 40, engaged)'],
+        ],
+        kb: ['pg in banking', 'banking and insurance', 'banking career'],
+      },
+      { c: "I'm 24, from Navi Mumbai. Is placement guaranteed?" },
+      {
+        ai: "Thanks! The pages state the age limit of 28 without saying exactly how it applies, so the admissions team confirms your eligibility when you apply.\n\nOn placements: these programmes come with *100% placement assistance*, and several TSCFM pages mention 250+ hiring partners. That's support, not a guaranteed job: the result depends on your interviews and the openings at the time.\n\nWould you like a counsellor to help you choose between the two?",
+        intent: 'placements',
+        tools: [
+          ['update_lead_profile', { age: 24, city: 'Navi Mumbai' }, 'lead updated (score 52, engaged)'],
+          ['search_knowledge_base', { query: 'TSCFM PG placement assistance' }, '2 articles: TSCFM placements, PG programmes'],
+        ],
+        kb: ['age limit', 'tscfm placement', 'placement assistance'],
+        buttons: ['Book counselling', 'Other options'],
+      },
+      { tap: 'buttons', title: 'Book counselling' },
+      { ai: 'Here are the next open slots with our *Admissions Desk* 👇', intent: 'book_call', tools: [['get_available_slots', {}, '8 slots over 3 days']], slotList: true },
+      { tap: 'list' },
+      {
+        ai: 'Booked ✅ *Neha Kulkarni*, our Senior Admissions Counsellor, will call you at that time to compare both programmes and go through the fees and the next batch.',
+        intent: 'slot_selection',
+        tools: [['book_advisor_call', { customer_name: 'Aditya', topic: 'PG banking programmes - B.Com graduate', mode: 'phone' }, 'booked']],
+        bookingCard: true,
+      },
+    ],
+  },
+  {
+    key: 'sg-04',
+    name: 'Rahul V.',
+    channel: 'whatsapp',
+    start: { minutesAgo: 140 },
+    summary: 'Working professional (29, sales ops) exploring AI & data courses alongside his job. Video call with Farah.',
+    tags: ['ai-data', 'working-professional', 'high-intent'],
+    lead: {
+      stage: 'booked',
+      score: 82,
+      fields: {
+        age: 29, occupation: 'Working professional - sales operations',
+        interests: ['Data Analytics, Power BI & AI Automation', 'GenAI, Automation & AI Agents'], goals: ['Move into a data / AI role'],
+        notes: 'Needs batch timings that fit a full-time job · fee to be shared on the call (sample)',
+      },
+    },
+    booking: { today: true, advisor: 2, mode: 'video', status: 'confirmed', topic: 'AI & data courses - working professional' },
+    turns: [
+      { c: "I'm 29 and work in sales operations, mostly Excel reports. I want to learn AI and data analytics without quitting my job. What do you have?" },
+      {
+        ai: "Your Excel work is a great starting point 📊 Three TSIT courses that fit:\n\n• *Fundamentals Course in Data Analytics, Power BI & AI Automation* (60 hours): Excel, Power Query, Power BI dashboards and AI-drafted reports\n• *Fundamentals Course in Generative AI* (30 hours): no technical or maths background needed\n• *Expert Course in GenAI, Automation & AI Agents* (3 months): Power BI, n8n automation, AI agents and a capstone with a real client\n\nThe course pages list them as full-time, while TSIT's AI page mentions weekday and weekend batches, so a counsellor confirms timings that work with your job.",
+        intent: 'course_info',
+        tools: [
+          ['find_courses', { query: 'AI data analytics', qualification: 'working_professional', institute: 'TSIT' }, '3 TSIT courses: Data Analytics, Power BI & AI Automation; Generative AI (fundamentals); GenAI, Automation & AI Agents'],
+          ['update_lead_profile', { age: 29, occupation: 'Working professional - sales operations', goals: ['Move into a data / AI role'] }, 'lead updated (score 44, engaged)'],
+        ],
+        kb: ['power bi course', 'generative ai course', 'job ke saath padhai'],
+        buttons: ['Book counselling', 'Fees', 'More AI courses'],
+      },
+      { c: "The data analytics one sounds right. What's the fee? Can someone call me today or tomorrow?" },
+      {
+        ai: "TSIT doesn't publish its course fees: they vary by campus and batch, with EMI options. A counsellor can share the exact fee and the batch timings on a free call. Here are the next open slots 👇",
+        intent: 'fees',
+        tools: [
+          ['update_lead_profile', { interests: ['Data Analytics, Power BI & AI Automation'], intent_signal: 'wants_call' }, 'lead updated (score 68, qualified)'],
+          ['get_available_slots', { preferred_day: 'today' }, '6 slots today and tomorrow'],
+        ],
+        slotList: true,
+      },
+      { tap: 'list' },
+      {
+        ai: "Done, Rahul ✅ *Farah Shaikh*, our AI & Tech Programmes Counsellor, will meet you on a video call. I've passed on your Excel and sales-ops background so she comes prepared.",
+        intent: 'slot_selection',
+        tools: [['book_advisor_call', { customer_name: 'Rahul', topic: 'AI & data courses - working professional', mode: 'video' }, 'booked']],
+        bookingCard: true,
+      },
+    ],
+  },
+  {
+    key: 'sg-05',
+    name: 'Sahil T.',
+    channel: 'whatsapp',
+    start: { day: -3, at: '21:10' },
+    language: 'hi',
+    summary: 'Hinglish: B.Sc. AI after 12th Science. Asked fees and "placement milega?"; told honestly: assistance, not a guarantee.',
+    tags: ['ai-degree', 'hinglish', 'fees'],
+    lead: {
+      stage: 'engaged',
+      score: 36,
+      fields: {
+        occupation: '12th Science', interests: ['B.Sc. AI'], goals: ['Career in AI'],
+        notes: 'Student · asked about fees and placements · not ready to book yet (sample)',
+      },
+    },
+    turns: [
+      { c: 'BSc AI ki fees kitni hai? Maine 12th science kiya hai' },
+      {
+        ai: "Hi Sahil! 🙂 TSIT ka *Bachelor's Degree in AI (B.Sc. AI)* 3 saal (36 months) ka full-time course hai, aur 12th pass kisi bhi stream se eligible hai. Python pehle semester se sikhaya jaata hai, toh coding pehle se aana zaroori nahi.\n\nFees website par publish nahi hai: campus aur intake ke hisaab se alag hoti hai, aur EMI options available hain. Exact fee structure counsellor free session mein bata sakte hain.",
+        intent: 'fees',
+        tools: [
+          ['search_knowledge_base', { query: 'BSc AI fees eligibility' }, '2 articles: B.Sc. AI, TSIT fees & EMI'],
+          ['update_lead_profile', { occupation: '12th Science', interests: ['B.Sc. AI'] }, 'lead updated (score 24, new)'],
+        ],
+        kb: ['tsit fees', 'bsc ai'],
+      },
+      { c: 'placement milega? job guarantee hai kya?' },
+      {
+        ai: 'Seedha jawab: koi bhi course job ki guarantee nahi de sakta 🙏 TSIT *100% placement assistance* deta hai, yaani resume aur portfolio, interview ki taiyaari aur career guidance mein madad. Job aapke skills, projects aur interviews par depend karti hai.\n\nTSIT ne placement ke numbers publish nahi kiye hain, isliye main koi figure nahi bataungi. Latest placement aur salary trends counsellor share kar sakte hain. Free counselling call book kar doon?',
+        intent: 'placements',
+        tools: [['search_knowledge_base', { query: 'TSIT placement assistance job guarantee' }, "2 articles: TSIT placements, what 'placement assistance' means"]],
+        kb: ['tsit placement', 'job pakki', 'placement assistance'],
+        buttons: ['Haan, book karo', 'Baad mein'],
+      },
+      { tap: 'buttons', title: 'Baad mein' },
+      { ai: 'Koi baat nahi! Jab bhi ready ho, bas *counselling* likh kar bhejiye, main call set kar dungi 📚', intent: 'other' },
+    ],
+  },
+  {
+    key: 'sg-06',
+    name: 'Tanvi R.',
+    channel: 'simulator',
+    start: { day: -2, at: '13:05' },
+    summary: "Asked about KC College admissions (not handled here); explored TSCFM's bachelor's degrees after 12th Commerce.",
+    tags: ['after-12th', 'out-of-scope'],
+    lead: {
+      stage: 'engaged',
+      score: 32,
+      fields: {
+        occupation: '12th Commerce (2026)', interests: ["Bachelor's in Digital Marketing", "Bachelor's in Banking & Finance"],
+        notes: 'Student · first asked about KC College (admissions handled by the college) · will discuss with parents (sample)',
+      },
+    },
+    turns: [
+      { c: 'Hi, I passed 12th commerce this year and want admission in KC College for BMS. How do I apply?' },
+      {
+        ai: "Hi Tanvi! Admissions to KC College aren't handled here, so please check with the college directly.\n\nI'm an AI admissions counsellor (a concept demo) for *TSCFM* and *TSIT*, the institutes the Shahani Group runs. If you're looking at business or finance after 12th, I can show you their options. Want to see them?",
+        intent: 'admission_process',
+        tools: [['search_knowledge_base', { query: 'KC College admission BMS' }, '2 articles: other colleges (separate admissions), TSCFM & TSIT course list']],
+        kb: ['kc college', 'kc college admission', 'tscfm courses'],
+        buttons: ['Show options', 'No thanks'],
+      },
+      { tap: 'buttons', title: 'Show options' },
+      {
+        ai: "Here are TSCFM's bachelor's degrees after 12th:\n\n• *Bachelor's Degree in Banking and Finance*: 3 years, HSC in any discipline, with an internship and a capstone project\n• *Bachelor's Degree in Digital Marketing*: 3 years, HSC in any discipline, with four projects along the way\n\nTSCFM describes both as government-recognised degrees; the awarding university isn't named on its website, so the admissions team confirms it. Which one interests you more?",
+        intent: 'course_info',
+        tools: [
+          ['find_courses', { query: 'business finance marketing degree', qualification: '12th', institute: 'TSCFM' }, "2 TSCFM courses: Bachelor's in Banking & Finance, Bachelor's in Digital Marketing"],
+          ['update_lead_profile', { occupation: '12th Commerce (2026)' }, 'lead updated (score 26, new)'],
+        ],
+        kb: ['bbf', 'bdm', 'courses after 12th'],
+        buttons: ['Banking & Finance', 'Digital Marketing', 'Book counselling'],
+      },
+      { c: "Digital marketing sounds interesting. I'll talk to my parents first" },
+      {
+        ai: 'Sounds like a plan, Tanvi 😊 Whenever you and your parents want to know more, a counsellor can walk you all through the course, fees and campuses on a free call. Just type *counselling*.',
+        intent: 'other',
+        tools: [['update_lead_profile', { interests: ["Bachelor's in Digital Marketing", "Bachelor's in Banking & Finance"], intent_signal: 'exploring' }, 'lead updated (score 32, engaged)']],
+      },
+    ],
+  },
+  {
+    key: 'sg-07',
+    name: 'Vikas N.',
+    channel: 'whatsapp',
+    start: { minutesAgo: 14 },
+    unread: 2,
+    summary: 'New chat: asked for a campus near Thane.',
+    tags: ['campus', 'new'],
+    lead: { stage: 'new', score: 14, fields: { city: 'Thane', notes: 'Asked for the nearest campus (sample)' } },
+    turns: [
+      { c: 'Hi' },
+      { ai: 'WELCOME', intent: 'greeting', buttonsFromTenant: true },
+      { c: 'Do you have a campus in Thane?' },
+      {
+        ai: "I don't have a Thane campus listed, but two are close by:\n\n• *Mulund (East)*: TSCFM and TSIT both list a campus at the R.R. Educational Trust complex, RRET Marg, MHADA Colony\n• *TSIT Ulhasnagar* (Thane district): at CHM College, opposite Ulhasnagar station\n\nThe Admissions Desk confirms the exact building and floor before a visit. Are you looking at management & finance or AI & creative tech courses?",
+        intent: 'campus_info',
+        tools: [
+          ['search_knowledge_base', { query: 'campus near Thane' }, '2 articles: TSIT campuses, TSCFM centres'],
+          ['update_lead_profile', { city: 'Thane' }, 'lead updated (score 14, new)'],
+        ],
+        kb: ['thane', 'mulund', 'ulhasnagar'],
+        buttons: ['Management & finance', 'AI & creative tech'],
+      },
+    ],
+  },
+  {
+    key: 'sg-08',
+    name: 'Milind D.',
+    channel: 'whatsapp',
+    start: { minutesAgo: 55 },
+    status: 'human_takeover',
+    agentName: 'Arjun',
+    unread: 1,
+    summary: 'Parent: son passed 10th, wants 3D animation. Eligibility is listed two ways on the site; asked for a person. Arjun is handling it.',
+    tags: ['animation', 'after-10th', 'parent', 'handoff'],
+    metadataExtra: { needsHuman: true, needsHumanReason: 'Parent wants a counsellor to confirm 3D animation eligibility after 10th', needsHumanUrgency: 'normal' },
+    lead: {
+      stage: 'qualified',
+      score: 64,
+      fields: {
+        city: 'Mumbai', occupation: '10th pass (son, 2026)',
+        interests: ['Advanced Course in 3D Animation', 'Professional Course in 3D Animation & VFX'], goals: ['3D animation career'],
+        notes: 'Parent (father) enquiring for his son · eligibility after 10th to be confirmed · prefers Malad (sample)',
+      },
+    },
+    booking: { day: 1, at: '16:00', advisor: 1, mode: 'phone', status: 'confirmed', topic: '3D animation after 10th: eligibility check', source: 'console' },
+    turns: [
+      { c: 'Hello. My son passed 10th this year and is very keen on 3D animation. Can he join your 3D animation course now, or does he need 12th?' },
+      {
+        ai: "Lovely to hear about his interest 🎬 For TSIT's 3D courses, the eligibility is listed differently in different places on the website (10th pass in some, 12th pass in others), so I'd rather a counsellor confirm it than guess.\n\nWhat's clear: the *Expert Course in Graphic Design* (6 months) and the *Expert Course in UI/UX Design* (5 months) are open after 10th, as published. Shall I ask a counsellor to check the 3D options for him?",
+        intent: 'eligibility',
+        tools: [
+          ['search_knowledge_base', { query: '3D animation course after 10th eligibility' }, '2 articles: TSIT animation & VFX courses, design & video courses'],
+          ['update_lead_profile', { occupation: '10th pass (son, 2026)', interests: ['3D animation'], notes: 'Parent enquiring for his son' }, 'lead updated (score 40, engaged)'],
+        ],
+        kb: ['animation course after 10th', 'design course after 10th'],
+        buttons: ['Yes, please check', 'Not now'],
+      },
+      { c: "Yes. Actually I'd prefer to speak to a person directly" },
+      {
+        ai: "Of course! I've asked our *Admissions Desk* to join this chat 🙏 A counsellor will be with you shortly.",
+        intent: 'human_agent',
+        tools: [['escalate_to_human', { reason: 'Parent wants a counsellor to confirm 3D animation eligibility after 10th', urgency: 'normal' }, 'admissions desk notified']],
+      },
+      { notice: true, event: 'takeover', agent: 'Arjun' },
+      {
+        agent: "Namaste, Arjun from the Admissions Desk here 👋 I'll confirm the eligibility after 10th for the 3D courses with the TSIT team. Which campus would be easiest for your son: Malad, Bandra, Ulhasnagar, Prabhadevi or Mulund?",
+        name: 'Arjun',
+      },
+      { c: 'Malad is closest. Can you call me tomorrow afternoon?' },
+    ],
+  },
+  {
+    key: 'sg-09',
+    name: 'Kunal B.',
+    channel: 'whatsapp',
+    start: { day: -4, at: '12:30' },
+    summary: 'Opted out (STOP).',
+    tags: ['opt-out'],
+    metadataExtra: { optedOut: true },
+    lead: { stage: 'lost', score: 5, fields: {} },
+    turns: [
+      { c: 'Is this a bot or a real person?' },
+      {
+        ai: "I'm *Disha*, an AI admissions counsellor: a concept demo prepared for Shahani Group by Assured Rewards 🤖 I can answer questions about TSCFM and TSIT courses, and a person from the Admissions Desk is always one message away: just type *AGENT*.",
+        intent: 'identity',
+      },
+      { c: 'STOP' },
+      { ai: "You're unsubscribed ✅ Disha won't send you any more messages. Reply START anytime to chat again.", intent: 'opt_out', guardrails: ['opt_out'] },
+    ],
+  },
+  {
+    key: 'sg-10',
+    name: 'Ishita M.',
+    channel: 'whatsapp',
+    start: { day: -6, at: '19:15' },
+    summary: 'B.Sc. IT graduate in IT support; wanted an MBA alongside work. Counselled by Neha; applied for the MBA in IT weekend batch.',
+    tags: ['mba', 'working-professional', 'converted'],
+    lead: {
+      stage: 'converted',
+      score: 93,
+      fields: {
+        age: 26, occupation: 'B.Sc. IT graduate - IT support', interests: ['MBA in Information Technology'],
+        goals: ['IT / project management roles'],
+        notes: 'Chose the weekend batch at Mulund after the counselling call and applied (sample)',
+      },
+    },
+    booking: { day: -4, at: '11:30', advisor: 0, mode: 'phone', status: 'completed', topic: 'MBA in IT: weekend batch for a working professional' },
+    turns: [
+      { c: "I'm 26, working in IT support after a B.Sc. IT. Can I do an MBA without leaving my job?" },
+      {
+        ai: "Yes, that's possible 👍 TSCFM's *MBA in Information Technology* is a 2-year, AI-integrated programme with *full-time or weekend batches*, and its FAQ says working professionals can join the weekend batch. Graduates from any discipline can apply, and no coding is required.\n\nAs published, eligible students can get scholarships of *up to ₹1 lakh*, with flexible EMI plans; the fee itself isn't published. Would you like a counsellor to walk you through it?",
+        intent: 'course_info',
+        tools: [
+          ['search_knowledge_base', { query: 'MBA for working professionals weekend batch' }, '2 articles: MBA in IT, scholarships & EMI'],
+          ['update_lead_profile', { age: 26, occupation: 'B.Sc. IT graduate - IT support', interests: ['MBA in Information Technology'] }, 'lead updated (score 46, engaged)'],
+        ],
+        kb: ['mba it', 'tscfm scholarship'],
+        buttons: ['Book counselling', 'See the syllabus'],
+      },
+      { c: 'Yes please. Any weekday morning works' },
+      { ai: 'Here are the next morning slots 👇', intent: 'book_call', tools: [['get_available_slots', { period: 'morning' }, '6 morning slots']], slotList: true },
+      { tap: 'list' },
+      {
+        ai: 'Booked ✅ *Neha Kulkarni*, our Senior Admissions Counsellor, will call you. She can also take you through the scholarship and EMI options.',
+        intent: 'slot_selection',
+        tools: [['book_advisor_call', { customer_name: 'Ishita', topic: 'MBA in IT: weekend batch for a working professional', mode: 'phone' }, 'booked']],
+        bookingCard: true,
+      },
+    ],
+  },
+];
+
 const CONVERSATIONS_BY_TENANT = {
   'bajaj-capital-demo': wealthConversations,
   'assured-rewards': rewardsConversations,
+  'shahani-group-demo': educationConversations,
 };
 
 // ---------------------------------------------------------------------------
@@ -1030,7 +1450,7 @@ const slotRowTitle = (startMs) => `${formatDayLabel(new Date(startMs)).replace('
 const seedConversation = async ({ store, tenant, spec, advisors, nowMs, docs, taken, counts }) => {
   const isWhatsApp = spec.channel === 'whatsapp';
   const index = Number(spec.key.split('-')[1]) || 0;
-  const tenantPrefix = tenant.key === 'bajaj-capital-demo' ? '2' : '1';
+  const tenantPrefix = SAMPLE_PHONE_TENANT_DIGIT[tenant.key] || UNKNOWN_TENANT_PHONE_DIGIT;
   const phone = `${SAMPLE_PHONE_PREFIX}${tenantPrefix}${String(index).padStart(4, '0')}`;
   const externalUserId = isWhatsApp ? phone : `sim:sample-${tenant.key}-${spec.key}`;
 
